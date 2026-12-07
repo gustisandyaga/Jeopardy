@@ -1,0 +1,224 @@
+//
+//  ProtocolRoundTripTests.swift
+//  JeopardyKitTests
+//
+//  Every message survives encode -> decode unchanged, the JSON has the shape
+//  the protocol promises, and the "never send the answer" rule is enforced on
+//  the bytes, not just on the type.
+//
+
+import Foundation
+import Testing
+@testable import JeopardyKit
+
+// MARK: - Fixtures
+
+private let clueID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+private let ann = UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!
+private let ben = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
+
+private func sampleSnapshot() -> GameSnapshot {
+    var annState = PlayerState(id: ann, name: "Ann", score: 400)
+    annState.finalWager = 200
+    return GameSnapshot(
+        roomCode: "ABCD",
+        phase: .clueActive,
+        viewerID: ann,
+        categories: [
+            CategoryDTO(id: UUID(), title: "History", rulesText: "Dates matter", clues: [
+                ClueTileDTO(id: clueID, pointValue: 200, isOpened: false, isDailyDouble: false),
+                ClueTileDTO(id: UUID(), pointValue: 400, isOpened: true, isDailyDouble: true),
+            ]),
+        ],
+        activeClue: CluePromptDTO(
+            id: clueID, categoryTitle: "History", pointValue: 200,
+            question: "Who was first?", interactionMode: .multipleChoice,
+            choices: ["A", "B", "C", "D"], eliminatedChoiceIndices: [1, 3],
+            hasVideo: true, hasAudio: false, imageThumbnailData: Data([0xFF, 0xD8, 0xFF])),
+        revealedAnswer: RevealedAnswerDTO(
+            clueID: clueID, answer: "Ada", correctChoiceIndex: 2, choiceIndexByPlayer: [ann: 2, ben: 0]),
+        players: [annState, PlayerState(id: ben, name: "Ben")],
+        buzzerStateByPlayer: [
+            ann: .active, ben: .queued(position: 1), UUID(): .open, UUID(): .disabled, UUID(): .lockedOut,
+        ],
+        lockedInPlayerIDs: [ann, ben],
+        mySubmittedChoiceIndex: 2)
+}
+
+private func roundTrip<T: Codable & Equatable>(_ value: T) throws -> T {
+    try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value))
+}
+
+private func jsonObject<T: Encodable>(_ value: T) throws -> [String: Any] {
+    let data = try JSONEncoder().encode(value)
+    return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+}
+
+// MARK: - Messages
+
+@Suite("Protocol round trips")
+struct ProtocolRoundTripTests {
+
+    static let clientMessages: [ClientMessage] = [
+        .join(roomCode: "ABCD", name: "Ann", playerID: nil),
+        .join(roomCode: "ABCD", name: "Ann", playerID: ann),
+        .buzz(clueID: clueID),
+        .submitChoice(clueID: clueID, choiceIndex: 2),
+        .submitWager(amount: 1500),
+        .submitFinalAnswer(selectedChoiceIndex: 1, textAnswer: nil),
+        .submitFinalAnswer(selectedChoiceIndex: nil, textAnswer: "Ada Lovelace"),
+        .useGimmick(.fiftyFifty, clueID: clueID),
+        .useGimmick(.phoneAFriend, clueID: nil),
+        .pong(nonce: 9_007_199_254_740_993),
+    ]
+
+    static let serverMessages: [ServerMessage] = [
+        .welcome(playerID: ann, snapshot: sampleSnapshot()),
+        .rejected(reason: .buzzersClosed, message: "Wait for the Host."),
+        .stateSnapshot(sampleSnapshot()),
+        .buzzersOpened(clueID: clueID),
+        .buzzLocked(clueID: clueID, playerID: ben),
+        .ping(nonce: 42),
+        .gameEnded(finalPlayers: [PlayerState(id: ann, name: "Ann", score: 1200)]),
+    ]
+
+    @Test("Every ClientMessage round-trips", arguments: clientMessages)
+    func clientRoundTrip(message: ClientMessage) throws {
+        #expect(try roundTrip(message) == message)
+    }
+
+    @Test("Every ServerMessage round-trips", arguments: serverMessages)
+    func serverRoundTrip(message: ServerMessage) throws {
+        #expect(try roundTrip(message) == message)
+    }
+
+    @Test("Messages round-trip inside a versioned envelope")
+    func envelopeRoundTrip() throws {
+        for message in Self.clientMessages {
+            let data = try WireCodec.encode(message, sentAtMs: 1_700_000_000_000)
+            let decoded = try WireCodec.decode(ClientMessage.self, from: data)
+            #expect(decoded.payload == message)
+            #expect(decoded.protocolVersion == 1)
+            #expect(decoded.sentAtMs == 1_700_000_000_000)
+        }
+        for message in Self.serverMessages {
+            let data = try WireCodec.encode(message)
+            #expect(try WireCodec.decode(ServerMessage.self, from: data).payload == message)
+        }
+    }
+
+    @Test("A newer protocol version is refused before the payload is read")
+    func newerVersionRefused() throws {
+        let data = Data(#"{"protocolVersion":99,"sentAtMs":0,"payload":{"type":"somethingNew"}}"#.utf8)
+        #expect(throws: WireCodecError.unsupportedVersion(99)) {
+            try WireCodec.decode(ClientMessage.self, from: data)
+        }
+    }
+
+    @Test("Each message carries an explicit string `type` discriminator")
+    func discriminators() throws {
+        let client = try Self.clientMessages.map { try #require(try jsonObject($0)["type"] as? String) }
+        #expect(Set(client) == ["join", "buzz", "submitChoice", "submitWager", "submitFinalAnswer", "useGimmick", "pong"])
+        let server = try Self.serverMessages.map { try #require(try jsonObject($0)["type"] as? String) }
+        #expect(Set(server) == ["welcome", "rejected", "stateSnapshot", "buzzersOpened", "buzzLocked", "ping", "gameEnded"])
+    }
+
+    @Test("An unknown message type fails to decode instead of becoming something else")
+    func unknownTypeThrows() {
+        let data = Data(#"{"type":"teleport"}"#.utf8)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(ClientMessage.self, from: data) }
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(ServerMessage.self, from: data) }
+    }
+
+    // MARK: Buzzer states
+
+    @Test("All five buzzer states round-trip with a stable shape", arguments: [
+        PlayerBuzzerState.disabled, .open, .active, .queued(position: 3), .lockedOut,
+    ])
+    func buzzerStates(state: PlayerBuzzerState) throws {
+        #expect(try roundTrip(state) == state)
+    }
+
+    @Test("queued carries its position as a plain field")
+    func queuedShape() throws {
+        let object = try jsonObject(PlayerBuzzerState.queued(position: 2))
+        #expect(object["state"] as? String == "queued")
+        #expect(object["position"] as? Int == 2)
+    }
+
+    // MARK: Snapshot shape
+
+    @Test("UUID-keyed dictionaries are JSON objects, not alternating arrays")
+    func uuidKeyedDictionariesAreObjects() throws {
+        let object = try jsonObject(sampleSnapshot())
+        let buzzers = try #require(object["buzzerStateByPlayer"] as? [String: Any])
+        #expect(buzzers[ann.uuidString] != nil)
+        let revealed = try #require(object["revealedAnswer"] as? [String: Any])
+        let picks = try #require(revealed["choiceIndexByPlayer"] as? [String: Int])
+        #expect(picks[ben.uuidString] == 0)
+    }
+
+    @Test("Identical snapshots encode to identical bytes")
+    func snapshotEncodingIsDeterministic() throws {
+        let snapshot = sampleSnapshot()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        #expect(try encoder.encode(snapshot) == encoder.encode(snapshot))
+    }
+
+    // MARK: Secrecy
+
+    @Test("CluePromptDTO never serializes an answer or the correct choice")
+    func promptHasNoAnswer() throws {
+        let prompt = CluePromptDTO(
+            id: clueID, categoryTitle: "History", pointValue: 200, question: "Who was first?",
+            interactionMode: .multipleChoice, choices: ["Ada", "Grace"], eliminatedChoiceIndices: [1])
+        let object = try jsonObject(prompt)
+        #expect(Set(object.keys) == [
+            "id", "categoryTitle", "pointValue", "question", "interactionMode",
+            "choices", "eliminatedChoiceIndices", "hasVideo", "hasAudio",
+        ])
+        #expect(!object.keys.contains { $0.lowercased().contains("answer") })
+        #expect(!object.keys.contains("correctChoiceIndex"))
+    }
+
+    @Test("A snapshot with no reveal contains no answer text anywhere")
+    func unrevealedSnapshotHasNoAnswerKeys() throws {
+        var snapshot = sampleSnapshot()
+        snapshot.revealedAnswer = nil
+        let text = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+        #expect(!text.contains("\"answer\""))
+        #expect(!text.contains("correctChoiceIndex"))
+        #expect(!text.contains("revealedAnswer"))
+    }
+
+    @Test("Tiles carry no question or answer text")
+    func tileHasNoText() throws {
+        let object = try jsonObject(ClueTileDTO(id: clueID, pointValue: 200, isOpened: false, isDailyDouble: false))
+        #expect(Set(object.keys) == ["id", "pointValue", "isOpened", "isDailyDouble"])
+    }
+
+    // MARK: PlayerState
+
+    @Test("PlayerState written before finalSelectedChoiceIndex existed still decodes")
+    func legacyPlayerStateDecodes() throws {
+        let json = """
+        {"id":"AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA","name":"Ann","score":300,"isConnected":true,
+         "usedPhoneAFriend":false,"usedFiftyFifty":true,"finalWager":100}
+        """
+        let player = try JSONDecoder().decode(PlayerState.self, from: Data(json.utf8))
+        #expect(player.score == 300)
+        #expect(player.usedFiftyFifty)
+        #expect(player.finalWager == 100)
+        #expect(player.finalSelectedChoiceIndex == nil)
+    }
+
+    @Test("Two players may submit the identical Final Jeopardy answer")
+    func identicalFinalAnswers() throws {
+        var a = PlayerState(id: ann, name: "Ann")
+        var b = PlayerState(id: ben, name: "Ben")
+        a.finalTextAnswer = "Ada Lovelace"
+        b.finalTextAnswer = "Ada Lovelace"
+        #expect(try roundTrip([a, b]) == [a, b])
+    }
+}

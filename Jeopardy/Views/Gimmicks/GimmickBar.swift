@@ -20,6 +20,7 @@
 //
 
 import SwiftUI
+import JeopardyKit
 
 struct GimmickBar: View {
     let player: PlayerState

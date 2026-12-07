@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		89A000012FB0000100AA0D03 /* JeopardyKit in Frameworks */ = {isa = PBXBuildFile; productRef = 89A000032FB0000100AA0D03 /* JeopardyKit */; };
 		89F17CC9303802ED00BD2F41 /* reveal_ding.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 89F17CC8303802ED00BD2F41 /* reveal_ding.mp3 */; };
 /* End PBXBuildFile section */
 
@@ -28,6 +29,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				89A000012FB0000100AA0D03 /* JeopardyKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -79,6 +81,7 @@
 			);
 			name = Jeopardy;
 			packageProductDependencies = (
+				89A000032FB0000100AA0D03 /* JeopardyKit */,
 			);
 			productName = Jeopardy;
 			productReference = 896967112FA31F8500AA0D03 /* Jeopardy.app */;
@@ -108,6 +111,9 @@
 			);
 			mainGroup = 896967082FA31F8500AA0D03;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				89A000022FB0000100AA0D03 /* XCLocalSwiftPackageReference "Packages/JeopardyKit" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 896967122FA31F8500AA0D03 /* Products */;
 			projectDirPath = "";
@@ -392,6 +398,20 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		89A000022FB0000100AA0D03 /* XCLocalSwiftPackageReference "Packages/JeopardyKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/JeopardyKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		89A000032FB0000100AA0D03 /* JeopardyKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = JeopardyKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 896967092FA31F8500AA0D03 /* Project object */;
 }

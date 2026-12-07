@@ -15,11 +15,16 @@ xcodebuild -project Jeopardy.xcodeproj -scheme Jeopardy \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
+- Shared package: `swift test --package-path Packages/JeopardyKit` (Swift Testing).
+  The app target links it as a local package, so `xcodebuild` builds it too.
+  Wire-format or DTO changes need a test in `ProtocolRoundTripTests`.
 - A green build is not a visual check. For anything touching color, spacing,
   or the board grid, say plainly that it was not eyeballed unless you ran the
   app and looked. Never claim an illusion is fixed from code alone.
 - The project uses a `PBXFileSystemSynchronizedRootGroup`: new files under
-  `Jeopardy/` are picked up automatically. Never hand-edit `project.pbxproj`.
+  `Jeopardy/` are picked up automatically. Never hand-edit `project.pbxproj`
+  to add a file. (One exception was made, on request, to link the local package
+  `Packages/JeopardyKit`: a package reference + product dependency, 20 lines.)
 - macOS only. `NSColor`/`NSOpenPanel` are used unguarded on purpose.
 - Don't commit unless asked. `project.pbxproj` often shows Xcode-upgrade noise
   (`LastUpgradeCheck`, `DEAD_CODE_STRIPPING`); leave it out of unrelated work.
@@ -246,6 +251,11 @@ creating a second file. Don't duplicate rules from this file; link to them.
   `ClueDraft.category` stays a plain title `String`; Save resolves it with
   `CategoryStore.resolve` (trimmed, case-insensitive). An emptied category is
   removed by `CategoryStore.removeEmptyCategories`.
+- `PlayerState`, `FinalResult` and `GimmickType` live in JeopardyKit: add
+  `import JeopardyKit` where used. Anything that goes to a phone must be built
+  in `GameSession+Multiplayer.swift` from the DTOs in the package, which have no
+  answer field by design. Never add `answer`/`correctChoiceIndex` to
+  `CluePromptDTO`, and strip any new per-player secret in `makeSnapshot`.
 - Content (SwiftData: `Category`, `Clue`) and match state (`GameSession`:
   opened clues, crossed-out options, 50:50, players, scores, wagers) are split;
   don't mix. Views never mutate `GameSession` properties directly, they call its

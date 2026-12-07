@@ -9,10 +9,11 @@
 //
 //  Deliberately NOT included: the active clue and whether its answer is
 //  showing (a relaunch lands on the board, not mid-clue), and buzzer state
-//  (connections don't survive a relaunch).
+//  and phone multiple-choice picks (connections don't survive a relaunch).
 //
 
 import Foundation
+import JeopardyKit
 
 struct SessionSnapshot: Codable, Equatable {
     var version: Int = 1
@@ -21,18 +22,24 @@ struct SessionSnapshot: Codable, Equatable {
     var eliminatedChoicesByClue: [String: [Int]]
     var fiftyFiftyUsedClues: [UUID]
     var players: [PlayerState]
+    /// Options a player crossed out with their own 50:50 (phone), as
+    /// clue ID -> player ID -> indices. Optional so files written before this
+    /// existed still decode (a non-optional key would discard the whole game).
+    var personalEliminations: [String: [String: [Int]]]?
 
     /// Every clue ID the snapshot refers to.
     var referencedClueIDs: Set<UUID> {
         var ids = Set(openedClueIDs)
         ids.formUnion(eliminatedChoicesByClue.keys.compactMap(UUID.init(uuidString:)))
         ids.formUnion(fiftyFiftyUsedClues)
+        ids.formUnion((personalEliminations ?? [:]).keys.compactMap(UUID.init(uuidString:)))
         return ids
     }
 
     var isEmpty: Bool {
         openedClueIDs.isEmpty && eliminatedChoicesByClue.isEmpty
             && fiftyFiftyUsedClues.isEmpty && players.isEmpty
+            && (personalEliminations ?? [:]).isEmpty
     }
 }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import JeopardyKit
 
 struct PlayerView: View {
     @Environment(GameSession.self) private var session

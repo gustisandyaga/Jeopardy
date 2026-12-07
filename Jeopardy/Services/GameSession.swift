@@ -19,9 +19,16 @@
 //  methods below, which keep the rules (50:50 once per clue, a Final
 //  Jeopardy result applied exactly once, …) in one place.
 //
+//  Multiplayer: player devices talk to this type through JeopardyKit's wire
+//  protocol. `makeSnapshot(roomCode:for:)` projects the match into what ONE
+//  player may see, and `handleClientMessage(_:from:)` validates a player's
+//  intent against the rules. Both live in GameSession+Multiplayer.swift; the
+//  stored state they use is declared here.
+//
 
 import Foundation
 import Observation
+import JeopardyKit
 
 @MainActor
 @Observable
@@ -51,8 +58,43 @@ final class GameSession {
 
     var players: [PlayerState] = []
     var buzzersOpen: Bool = false
+    /// The player who has the floor (buzzed first, or was promoted after the
+    /// previous one answered wrong).
     var buzzedPlayerID: UUID?
+    /// Players who buzzed after `buzzedPlayerID`, in order. First is next.
     var buzzQueue: [UUID] = []
+    /// Answered wrong / disqualified on the CURRENT clue. Cleared when a clue
+    /// is selected or closed; they can't buzz again until then.
+    var lockedOutPlayerIDs: Set<UUID> = []
+
+    // MARK: - Phone play (multiplayer)
+
+    /// Multiple-choice picks for the CURRENT clue, keyed by player. Secret
+    /// until the Host reveals: `makeSnapshot` only exposes them after reveal.
+    /// Cleared with the active clue; not persisted.
+    var submittedChoicesByPlayer: [UUID: Int] = [:]
+
+    /// Options a player crossed out with THEIR OWN 50:50, per clue. Separate
+    /// from `eliminatedChoicesByClue` (the Host's shared, on-screen crossings)
+    /// so one player's 50:50 isn't shown to the room. A phone sees the union.
+    var personalEliminationsByClue: [UUID: [UUID: Set<Int>]] = [:]
+
+    enum FinalJeopardyStage: Equatable {
+        /// Category only; players enter wagers.
+        case wagering
+        /// Clue shown; players enter answers.
+        case answering
+    }
+    var finalJeopardyStage: FinalJeopardyStage = .wagering
+    var isGameEnded: Bool = false
+
+    /// JPEG preview of the active clue's image for phones (nil if none).
+    /// Built once when the clue is selected/edited, not per snapshot.
+    private(set) var activeClueThumbnail: Data?
+
+    /// Broadcast hints (`buzzersOpened`, `buzzLocked`, `gameEnded`) waiting
+    /// for the transport layer. See `takeBroadcasts()`.
+    @ObservationIgnored var pendingBroadcasts: [ServerMessage] = []
 
     // MARK: - Persistence plumbing
 
@@ -76,13 +118,16 @@ final class GameSession {
         var valid = Set(categories.flatMap { $0.clues.map(\.id) })
         if let finalJeopardyClue { valid.insert(finalJeopardyClue.id) }
 
-        let before = (openedClueIDs.count, eliminatedChoicesByClue.count, fiftyFiftyUsedClues.count)
+        let before = (openedClueIDs.count, eliminatedChoicesByClue.count,
+                      fiftyFiftyUsedClues.count, personalEliminationsByClue.count)
         openedClueIDs.formIntersection(valid)
         eliminatedChoicesByClue = eliminatedChoicesByClue.filter { valid.contains($0.key) }
         fiftyFiftyUsedClues.formIntersection(valid)
+        personalEliminationsByClue = personalEliminationsByClue.filter { valid.contains($0.key) }
         if let activeClueID, !valid.contains(activeClueID) { closeActiveClue() }
 
-        if before != (openedClueIDs.count, eliminatedChoicesByClue.count, fiftyFiftyUsedClues.count) {
+        if before != (openedClueIDs.count, eliminatedChoicesByClue.count,
+                      fiftyFiftyUsedClues.count, personalEliminationsByClue.count) {
             persist()
         }
     }
@@ -93,9 +138,9 @@ final class GameSession {
         activeClueID = clue.id
         activeClue = clue
         isAnswerRevealed = false
-        buzzersOpen = false
-        buzzedPlayerID = nil
-        buzzQueue.removeAll()
+        resetClueRound()
+        finalJeopardyStage = .wagering
+        refreshActiveClueMedia()
     }
 
     /// Leaves the clue screen. Opened state is kept; only "which clue is on
@@ -104,16 +149,35 @@ final class GameSession {
         activeClueID = nil
         activeClue = nil
         isAnswerRevealed = false
+        resetClueRound()
+        finalJeopardyStage = .wagering
+        activeClueThumbnail = nil
+    }
+
+    /// Buzzer and phone-answer state belongs to one showing of one clue.
+    private func resetClueRound() {
         buzzersOpen = false
         buzzedPlayerID = nil
         buzzQueue.removeAll()
+        lockedOutPlayerIDs.removeAll()
+        submittedChoicesByPlayer.removeAll()
+    }
+
+    /// Rebuilds what is derived from the active clue's media (the phone
+    /// thumbnail). Called on select and after the Host edits the clue.
+    func refreshActiveClueMedia() {
+        activeClueThumbnail = activeClue?.imageData.flatMap { ClueThumbnailer.jpegThumbnail(from: $0) }
     }
 
     func revealAnswer() {
         guard let activeClueID else { return }
         isAnswerRevealed = true
         openedClueIDs.insert(activeClueID)
+        // The round is over: nobody holds the floor any more. Lock-outs stay
+        // (they are only cleared by leaving the clue).
         buzzersOpen = false
+        buzzedPlayerID = nil
+        buzzQueue.removeAll()
         persist()
     }
 
@@ -129,6 +193,7 @@ final class GameSession {
         openedClueIDs.contains(clueID)
             || !(eliminatedChoicesByClue[clueID] ?? []).isEmpty
             || fiftyFiftyUsedClues.contains(clueID)
+            || !(personalEliminationsByClue[clueID] ?? [:]).isEmpty
     }
 
     /// How many clues `reactivateAll` would change.
@@ -136,6 +201,7 @@ final class GameSession {
         var ids = openedClueIDs
         ids.formUnion(eliminatedChoicesByClue.filter { !$0.value.isEmpty }.keys)
         ids.formUnion(fiftyFiftyUsedClues)
+        ids.formUnion(personalEliminationsByClue.filter { !$0.value.isEmpty }.keys)
         return ids.count
     }
 
@@ -143,7 +209,11 @@ final class GameSession {
         openedClueIDs.remove(clueID)
         eliminatedChoicesByClue[clueID] = nil
         fiftyFiftyUsedClues.remove(clueID)
-        if activeClueID == clueID { isAnswerRevealed = false }
+        personalEliminationsByClue[clueID] = nil
+        if activeClueID == clueID {
+            isAnswerRevealed = false
+            resetClueRound()
+        }
         persist()
     }
 
@@ -152,6 +222,7 @@ final class GameSession {
         openedClueIDs.removeAll()
         eliminatedChoicesByClue.removeAll()
         fiftyFiftyUsedClues.removeAll()
+        personalEliminationsByClue.removeAll()
         closeActiveClue()
         persist()
     }
@@ -162,6 +233,13 @@ final class GameSession {
     func clearChoiceState(for clueID: UUID) {
         eliminatedChoicesByClue[clueID] = nil
         fiftyFiftyUsedClues.remove(clueID)
+        personalEliminationsByClue[clueID] = nil
+        // Picks are indices into the old options too, and the image may have
+        // changed.
+        if activeClueID == clueID {
+            submittedChoicesByPlayer.removeAll()
+            refreshActiveClueMedia()
+        }
         persist()
     }
 
@@ -254,8 +332,8 @@ final class GameSession {
     }
 
     @discardableResult
-    func addPlayer(named name: String = "New Player") -> PlayerState {
-        let player = PlayerState(name: name)
+    func addPlayer(id: UUID = UUID(), named name: String = "New Player") -> PlayerState {
+        let player = PlayerState(id: id, name: name)
         players.append(player)
         persist()
         return player
@@ -265,6 +343,12 @@ final class GameSession {
         players.removeAll { $0.id == id }
         buzzQueue.removeAll { $0 == id }
         if buzzedPlayerID == id { buzzedPlayerID = nil }
+        lockedOutPlayerIDs.remove(id)
+        submittedChoicesByPlayer[id] = nil
+        for clueID in personalEliminationsByClue.keys {
+            personalEliminationsByClue[clueID]?[id] = nil
+            if personalEliminationsByClue[clueID]?.isEmpty == true { personalEliminationsByClue[clueID] = nil }
+        }
         persist()
     }
 
@@ -292,6 +376,7 @@ final class GameSession {
             players[index].usedPhoneAFriend = false
             players[index].usedFiftyFifty = false
         }
+        isGameEnded = false
         persist()
     }
 
@@ -330,8 +415,10 @@ final class GameSession {
         for index in players.indices {
             players[index].finalWager = nil
             players[index].finalTextAnswer = nil
+            players[index].finalSelectedChoiceIndex = nil
             players[index].finalResult = nil
         }
+        finalJeopardyStage = .wagering
         persist()
     }
 
@@ -345,10 +432,13 @@ final class GameSession {
         openedClueIDs.removeAll()
         eliminatedChoicesByClue.removeAll()
         fiftyFiftyUsedClues.removeAll()
+        personalEliminationsByClue.removeAll()
         closeActiveClue()
+        isGameEnded = false
         for index in players.indices {
             players[index].finalWager = nil
             players[index].finalTextAnswer = nil
+            players[index].finalSelectedChoiceIndex = nil
             players[index].finalResult = nil
         }
         saveNow()
@@ -369,17 +459,32 @@ final class GameSession {
             if let id = UUID(uuidString: pair.key) { result[id] = Set(pair.value) }
         }
         fiftyFiftyUsedClues = Set(snapshot.fiftyFiftyUsedClues)
+        personalEliminationsByClue = (snapshot.personalEliminations ?? [:]).reduce(into: [:]) { result, clueEntry in
+            guard let clueID = UUID(uuidString: clueEntry.key) else { return }
+            for (playerKey, indices) in clueEntry.value {
+                if let playerID = UUID(uuidString: playerKey) {
+                    result[clueID, default: [:]][playerID] = Set(indices)
+                }
+            }
+        }
         players = snapshot.players
     }
 
-    func makeSnapshot() -> SessionSnapshot {
+    /// The on-disk form (see SessionSnapshotStore). Not the wire form: that is
+    /// `makeSnapshot(roomCode:for:)`.
+    func makePersistedSnapshot() -> SessionSnapshot {
         SessionSnapshot(
             openedClueIDs: openedClueIDs.sorted { $0.uuidString < $1.uuidString },
             eliminatedChoicesByClue: eliminatedChoicesByClue.reduce(into: [:]) { result, pair in
                 result[pair.key.uuidString] = pair.value.sorted()
             },
             fiftyFiftyUsedClues: fiftyFiftyUsedClues.sorted { $0.uuidString < $1.uuidString },
-            players: players
+            players: players,
+            personalEliminations: personalEliminationsByClue.isEmpty ? nil : personalEliminationsByClue.reduce(into: [:]) { result, clueEntry in
+                result[clueEntry.key.uuidString] = clueEntry.value.reduce(into: [:]) { inner, playerEntry in
+                    inner[playerEntry.key.uuidString] = playerEntry.value.sorted()
+                }
+            }
         )
     }
 
@@ -389,7 +494,7 @@ final class GameSession {
         saveTask?.cancel()
         saveTask = nil
         guard let snapshotStore else { return }
-        let snapshot = makeSnapshot()
+        let snapshot = makePersistedSnapshot()
         if snapshot.isEmpty {
             snapshotStore.clear()
         } else {
@@ -397,7 +502,7 @@ final class GameSession {
         }
     }
 
-    private func persist() {
+    func persist() {
         guard snapshotStore != nil else { return }
         saveTask?.cancel()
         saveTask = Task { [weak self] in
@@ -407,7 +512,7 @@ final class GameSession {
         }
     }
 
-    private func mutatePlayer(_ id: UUID, _ change: (inout PlayerState) -> Void) {
+    func mutatePlayer(_ id: UUID, _ change: (inout PlayerState) -> Void) {
         guard let index = players.firstIndex(where: { $0.id == id }) else { return }
         change(&players[index])
         persist()

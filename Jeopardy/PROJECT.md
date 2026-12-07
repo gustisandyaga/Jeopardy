@@ -2,7 +2,12 @@
 
 Read this first if you're picking this project back up (human or Claude).
 
-**Latest change (2026-12-07):** data-layer refactor. `Category` is a real
+**Latest change (2026-12-07, later):** multiplayer groundwork. New local Swift
+package `Packages/JeopardyKit` (wire protocol, DTOs, transport protocols,
+`PlayerState`); `GameSession` can project per-player snapshots and process
+player intents. No networking yet. See `Doc/2026-12-07-update.md`, "Later update".
+
+**Earlier the same day:** data-layer refactor. `Category` is a real
 SwiftData model; match state moved out of SwiftData into an `@Observable
 GameSession` with JSON snapshot persistence; board file format is now version 4.
 See `Doc/2026-12-07-update.md`. **An existing pre-refactor store cannot be opened
@@ -20,9 +25,9 @@ run by a single "Host" on a Mac. The Host builds/loads a board of categories
 and clues, players buzz in verbally/off-app, and the Host manually reveals
 answers and adjusts scores.
 
-**Scope boundary:** everything in this repo is the macOS host app only. A
-future iOS companion app (buzzer, player auto-registration, team-ups, text
-answers) is planned but **not started** — see §7 Backlog.
+**Scope boundary:** this repo is the macOS host app plus `Packages/JeopardyKit`,
+the contract the host and a future iOS player app share. The iOS app and the
+transports (Bonjour / WebSocket) are **not started** — see §7 Backlog.
 
 Xcode project uses a `PBXFileSystemSynchronizedRootGroup`: any file dropped
 into `Jeopardy/Jeopardy/` is auto-picked-up by Xcode. You never need to
@@ -31,6 +36,18 @@ hand-edit `project.pbxproj` to add a new Swift file.
 ## 2. Architecture map
 
 ```
+Packages/JeopardyKit/        — pure Swift, Foundation only, macOS 14 / iOS 17,
+                                Swift 6. `swift test --package-path Packages/JeopardyKit`
+  Sources/JeopardyKit/
+    Models/                   — PlayerState, FinalResult, GimmickType (moved here
+                                from the app), BoardDTO (tiles, categories,
+                                CluePromptDTO, RevealedAnswerDTO), GameSnapshot
+                                (GamePhase, PlayerBuzzerState)
+    Protocol/                 — WireEnvelope + WireCodec, ClientMessage,
+                                ServerMessage (flat JSON with a `type` field)
+    Transport/                — HostTransport, ClientTransport protocols
+  Tests/JeopardyKitTests/     — round trips + "no answer on the wire" checks
+
 Jeopardy/
   JeopardyApp.swift          — @main, registers SwiftData models
   Theme/
@@ -42,10 +59,8 @@ Jeopardy/
                                  cascade relationship to its clues
     Clue.swift                — core @Model: one question/answer card (content
                                  only; has an `id` and an optional `category`)
-    PlayerState.swift         — Codable value: one player's name, score, power-
-                                 ups used, Final Jeopardy wager/result. Lives in
-                                 GameSession, not SwiftData
-    GimmickType.swift          — enum of power-ups (phoneAFriend, fiftyFifty)
+    GimmickType.swift          — only the SwiftUI `tint` extension; the enum and
+                                 `PlayerState` live in JeopardyKit
     BoardGridDensity.swift    — accessibility pref for board spacing
     BoardTheme.swift          — accessibility pref for board backdrop
                                  (Parchment / Broadcast) and everything that
@@ -56,6 +71,11 @@ Jeopardy/
     GameSession.swift         — @Observable single source of truth for the game
                                  being played: opened clues, crossed-out options,
                                  50:50, players, scores, wagers + intent methods
+    GameSession+Multiplayer.swift — the Host side of the wire protocol:
+                                 `makeSnapshot(roomCode:for:)` (per-player view,
+                                 secrets stripped), `handleClientMessage`, buzzer
+                                 controls, per-player 50:50, Final Jeopardy stages
+    ClueThumbnailer.swift     — ImageIO downscale to a small JPEG for phones
     SessionSnapshotStore.swift — reads/writes active_session.json (debounced
                                  snapshot of the above)
     CategoryStore.swift       — find/create a Category by title; remove empty ones
@@ -160,6 +180,30 @@ Only the non-obvious rules that would cause a bug if violated:
   than v4 is refused with a message. Loading a board is destructive; UI
   confirms before wiping the current one.
 
+- **Multiplayer: what a phone may know (`GameSession+Multiplayer.swift`).** Each
+  player gets their OWN `GameSnapshot`. Never in it: any `answer` or
+  `correctChoiceIndex` before reveal, raw video/audio (flags + a JPEG thumbnail
+  instead), another player's multiple-choice pick, 50:50 eliminations, Final
+  wager/answer/pick (visible only once the Host resolves that player), the Final
+  question during the wager step, and Daily Double marks on unopened tiles. The
+  DTO types have no field for these, so a projection bug can't leak them.
+- **Buzzer** (`buzzersOpen`, `buzzedPlayerID`, `buzzQueue`, `lockedOutPlayerIDs`),
+  all per showing of one clue (cleared on select/close). First buzz holds the
+  floor; later buzzes queue in order and `PlayerBuzzerState` is derived from
+  these, never stored. `markBuzzedAnswerWrong()` locks the player out and
+  promotes the next; it does not change scores (the Host still does that).
+- **Per-player 50:50 is separate from the Host's shared one.**
+  `personalEliminationsByClue[clue][player]` is what a phone's `useGimmick`
+  writes; `eliminatedChoicesByClue` / `fiftyFiftyUsedClues` remain the Host's
+  on-screen crossings. A phone sees the union of the shared set and its own.
+  Reactivate / clearChoiceState / removePlayer / board replace clear it.
+- **Phone picks** (`submittedChoicesByPlayer`, current clue only, not persisted)
+  can be changed until reveal. Final Jeopardy has two steps
+  (`finalJeopardyStage`: wagering then answering); the Host advances with
+  `beginFinalJeopardyAnswering()`.
+- **Handling a message returns replies for the SENDER only.** Everyone else
+  learns from `takeBroadcasts()` (hints) and a fresh snapshot per player.
+
 ## 4. Design system reference
 
 **Palette** (`Theme/JeopardyColors.swift`), chosen via the 60-30-10 rule and
@@ -251,6 +295,14 @@ the items below have been exercised in a running app or checked visually:
 
 ## 7. Backlog (iOS companion — not started)
 
+Done (2026-12-07): the shared protocol package and the host-side game logic
+(see §2, §3). Still to do: a transport coordinator (maps connections to players,
+validates `join.roomCode`, sends replies + broadcasts + per-player snapshots after
+every message), Bonjour and WebSocket transports, host UI for the buzzer / Final
+stage / game end (nothing calls `openBuzzers`, `markBuzzedAnswerWrong`,
+`beginFinalJeopardyAnswering` or `endGame` yet), the iOS app, and the app
+sandbox's network entitlements (currently off).
+
 - iPhone/iPad companion app connecting to the Mac host (likely Multipeer
   Connectivity or a local network protocol), acting as a player device.
 - Digital buzzer, replacing third-party buzzer sites/apps.
@@ -259,7 +311,5 @@ the items below have been exercised in a running app or checked visually:
 - Player team-ups (grouping multiple companion devices into one score).
 - Text-based answer submission from companion devices.
 
-None of the current codebase assumes networking — `Players` is a plain
-local SwiftData model with no device/session concept. This needs real
-design work (a new `Services/Connectivity/` layer, rethinking how
-`Players` maps to a physical device), not a small add-on.
+No code sends or receives anything yet: the host app has no networking and its
+sandbox entitlements for incoming/outgoing connections are off.

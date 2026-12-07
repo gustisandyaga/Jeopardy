@@ -19,6 +19,7 @@
 //
 
 import SwiftUI
+import JeopardyKit
 
 struct GimmickBadgeView: View {
     let gimmick: GimmickType
