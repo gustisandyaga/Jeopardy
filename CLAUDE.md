@@ -95,8 +95,15 @@ All of these live in `Theme/JeopardyColors.swift`. Use them instead of raw syste
 | Announcement icons on navy/indigo | `color` in `AnnouncementKind` | 5.3–9.3 | 53–70 |
 | "Show Clue" button, navy on Saffron | — | 8.71 | 66 |
 | Empty-state tile glyph, white on tint | `jeopardyTile*` | 6.1–16 | 85–105 |
+| Broadcast bar text (Final footer, player bar), white on `#0A1A2E` | `jeopardyBroadcastBar` | 17.5 | 106 |
+| Broadcast bar secondary text, `#A9BBD3` on bar / on player card | `jeopardyBroadcastSecondaryText` | 9.0 / 7.6 | 63 / 61 |
+| Broadcast player card, white on `#14283F` | `jeopardyBroadcastPlayerCard` | 15.0 | 105 |
+| Broadcast card outline `#3B6EA5` vs bar (1.4.11) | `jeopardyBroadcastEdge` | 3.3 | n/a |
+| Parchment bar, system label colors (approx. `#ECECEC` / `#2B2B2B`) | system | primary 12.8 / 10.6, secondary 4.6 / 5.4 | primary 91 / 83, secondary 66 / 47 |
 
-Known remaining below-target: red in dark mode is Lc 45 (fine for incidental
+Known remaining below-target: secondary (caption) text on the bars is Lc 61–66
+in light/Broadcast and 47 on a dark system bar (fine for incidental text, below
+the 75 body target); red in dark mode is Lc 45 (fine for incidental
 text, below 60 for body); white announcement title was not re-measured against
 the new opaque backgrounds beyond the ≥ 10:1 figures for white on indigo/navy.
 The old failures (green answer text 2.2, yellow 1.5, opened-tile text 1.5,
@@ -147,6 +154,11 @@ Established facts and decisions (don't re-litigate without new evidence):
   and completed-header fills. Don't hard-code `.black`/Parchment-dependent
   colors in board views. Two themes: Parchment (light) and Broadcast (near-black
   navy, ~1.2:1 against the cards, thin outline carries each card's edge).
+  The **Final Jeopardy footer and the player bar** use the theme's `barFill`,
+  `barText`, `barSecondaryText`, `playerCardFill/Edge` and `.barColorScheme(of:)`:
+  Parchment keeps following the system appearance (rule 5), Broadcast is a fixed
+  dark bar and forces the dark color scheme on its subtree so system controls and
+  the adaptive text tokens match.
 - **Motion.** Never call `withAnimation` / `.transition(.move…)` / `.scaleEffect`
   directly for UI effects. Read `\.accessibilityReduceMotion` and use
   `withMotionPreference(reduceMotion:)` / `.slideAndFade(edge:reduceMotion:)`
@@ -162,10 +174,12 @@ Established facts and decisions (don't re-litigate without new evidence):
   menu is a SIBLING of the NavigationLink, not inside its label; putting it
   inside would let a click also open the clue and fire the link's
   simultaneous tap gesture (which sets `activeClue`/`selectedPoints`).
-- **Reactivate.** `Clue.reactivate()` resets exactly the playthrough fields the
-  board export saves (`isOpened`, `eliminatedChoiceIndices`, `fiftyFiftyUsed`).
-  If a new playthrough field is added to `Clue`, add it there. Reactivate All
-  (toolbar) never touches players/scores.
+- **Reactivate.** Playthrough state is no longer on `Clue`; it lives in
+  `GameSession` (`openedClueIDs`, `eliminatedChoicesByClue`,
+  `fiftyFiftyUsedClues`). `GameSession.reactivateClue(_:)` / `reactivateAll()`
+  reset exactly those. If a new per-clue playthrough field is added, add it to
+  both. Reactivate All (toolbar) never touches players/scores. The board
+  export no longer contains any playthrough state.
 
 ## Known debt
 
@@ -180,9 +194,17 @@ Established facts and decisions (don't re-litigate without new evidence):
 4. Red in dark mode is Lc 45 (fine for incidental text, below 60 for body).
 5. Many views still lack accessibility review beyond the controls listed
    above (e.g. the editor's text fields rely on placeholder labels).
-6. The Final Jeopardy footer sits on the system window color, so under
-   Broadcast it's a light strip below a dark board (clean seam, but two
-   different regions).
+6. ~~Final Jeopardy footer was a light strip under Broadcast.~~ Fixed: footer
+   and player bar are themed. The Host reported a general click-through OK on
+   2026-12-07; the native text fields (player name, wager) in the dark bar were
+   not individually confirmed (`ImageRenderer` can't draw them).
+7. Match state (opened tiles, scores, wagers) is restored from
+   `active_session.json` on launch. Restore, the debounce and the
+   board-replaced reset were tested in a harness; relaunch restore was not
+   individually confirmed in the running app.
+8. Replacing the board (Load Board, Clear Board, Reset Board) keeps the player
+   roster and scores and clears everything tied to the old clues. Say so if you
+   change it.
 
 ## Verifying visuals without the screen
 
@@ -218,8 +240,18 @@ creating a second file. Don't duplicate rules from this file; link to them.
   comment explaining the file's job, comments explain *why*.
 - Editor state lives in `ClueDraft` (value type); views under `Edit/` bind to it
   and never touch a live `Clue`/`ModelContext`.
-- Category is a `String` on `Clue`; renaming must cascade to `CategoryInfo`
-  (see PROJECT.md §3). Playthrough state vs. content state is split; don't mix.
+- Category is a SwiftData `@Model` (`Models/Category.swift`) related to `Clue`
+  (`clue.category`, `category.clues`, cascade delete). Renaming is one
+  assignment; renaming to an existing title merges the two. The editor's
+  `ClueDraft.category` stays a plain title `String`; Save resolves it with
+  `CategoryStore.resolve` (trimmed, case-insensitive). An emptied category is
+  removed by `CategoryStore.removeEmptyCategories`.
+- Content (SwiftData: `Category`, `Clue`) and match state (`GameSession`:
+  opened clues, crossed-out options, 50:50, players, scores, wagers) are split;
+  don't mix. Views never mutate `GameSession` properties directly, they call its
+  intent methods. Don't use `ModelContext.delete(model:)` on `Clue`: SwiftData
+  refuses the batch delete while clues reference a category. Use
+  `BoardStorage.deleteWholeBoard`.
 - Gimmicks UI (`GimmickBar`) is intentionally hidden in `PlayerView`; leave it.
 - Several file headers are duplicated (an auto-generated "Created by" block
   followed by a hand-written one) and some comments reference renamed files

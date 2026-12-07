@@ -2,7 +2,13 @@
 
 Read this first if you're picking this project back up (human or Claude).
 
-**Last major change:** Accessibility pass — contrast tokens, a second board
+**Latest change (2026-12-07):** data-layer refactor. `Category` is a real
+SwiftData model; match state moved out of SwiftData into an `@Observable
+GameSession` with JSON snapshot persistence; board file format is now version 4.
+See `Doc/2026-12-07-update.md`. **An existing pre-refactor store cannot be opened
+by this version** — export the board with the old build first (§5).
+
+**Previous major change:** Accessibility pass — contrast tokens, a second board
 theme ("Broadcast"), hover/VoiceOver tile actions, Reactivate All, Reduce
 Motion, VoiceOver labels, delete confirmations. See CLAUDE.md for the rules
 and §2/§4 for where things live.
@@ -32,9 +38,13 @@ Jeopardy/
                                  Color(hex:) and Color.adaptive(light:dark:)
     Motion.swift              — Reduce Motion helpers (withMotionPreference)
   Models/
-    Clue.swift                — core @Model: one question/answer card
-    CategoryInfo.swift        — per-category metadata (rules text only)
-    Players.swift             — a player's name, score, gimmicks used
+    Category.swift            — @Model column: title, rulesText, displayOrder,
+                                 cascade relationship to its clues
+    Clue.swift                — core @Model: one question/answer card (content
+                                 only; has an `id` and an optional `category`)
+    PlayerState.swift         — Codable value: one player's name, score, power-
+                                 ups used, Final Jeopardy wager/result. Lives in
+                                 GameSession, not SwiftData
     GimmickType.swift          — enum of power-ups (phoneAFriend, fiftyFifty)
     BoardGridDensity.swift    — accessibility pref for board spacing
     BoardTheme.swift          — accessibility pref for board backdrop
@@ -43,11 +53,19 @@ Jeopardy/
     ClueDraft.swift            — value-type mirror of Clue's editable fields,
                                  used only by the editor (see §3)
   Services/
+    GameSession.swift         — @Observable single source of truth for the game
+                                 being played: opened clues, crossed-out options,
+                                 50:50, players, scores, wagers + intent methods
+    SessionSnapshotStore.swift — reads/writes active_session.json (debounced
+                                 snapshot of the above)
+    CategoryStore.swift       — find/create a Category by title; remove empty ones
     MediaStore.swift          — copies imported video into Application
                                  Support so files survive sandbox/relaunch
     BoardStorage.swift        — export/import the whole board to/from one
                                  portable .json (NSSavePanel/NSOpenPanel,
-                                 macOS-only)
+                                 macOS-only). Format v4; v1–3 import via a
+                                 legacy decoder. `deleteWholeBoard` is the one
+                                 safe way to clear a board
   Views/
     ContentView.swift         — top-level layout: board + Final Jeopardy +
                                  player bar + toolbar
@@ -98,33 +116,49 @@ Jeopardy/
 
 Only the non-obvious rules that would cause a bug if violated:
 
-- **Category is a `String` on `Clue`, not a relation.** `CategoryInfo` is a
-  sidecar table keyed by that same string (rules text only). Renaming a
-  category (`CategoryHeader.renameCategory()`) must cascade-update every
-  matching `Clue.category` *and* rename/merge the matching `CategoryInfo`
-  row. Orphaned `CategoryInfo` rows aren't cleaned up automatically — see §6.
+- **`Category` is a model, and `Clue.category` is a relationship.** Rename is
+  `category.title = …`; renaming to an existing title moves the clues into that
+  category and deletes this one (`CategoryHeader.renameCategory()`). Columns sort
+  by `displayOrder` (new = appended; import preserves file order; a legacy file
+  gets A–Z). The Final Jeopardy clue has `category == nil` and
+  `isFinalJeopardy == true`. A category with no clues is deleted automatically
+  (`CategoryStore.removeEmptyCategories`). Matching a title is trimmed and
+  case-insensitive, so "history" and "History" are one column.
 - **Video ≠ image/audio storage.** `Clue.videoFileName: String?` stores only
   a filename; bytes live in `~/Library/Application Support/Jeopardy/Videos/`
   via `MediaStore` (a raw security-scoped URL wouldn't survive past the
   file-picker session in a sandboxed app). Image/audio are stored directly
   as `Data` via `@Attribute(.externalStorage)`.
-- **Playthrough state vs. persistent content**, both on `Clue`:
-  - `isOpened`, `eliminatedChoiceIndices`, `fiftyFiftyUsed` = playthrough
-    state. Reset by editing that clue's options, or by "Reactivate Clue,"
-    but **not** by "Reset All Scores" (that only touches `Players`).
-  - `category`/`question`/`answer`/`choiceOptions` etc. = persistent content.
-- **Final Jeopardy wagers live on `Players`, not `Clue`** —
-  `finalJeopardyWager` + `finalJeopardyResult` (`unresolved`/`correct`/
-  `incorrect`) — so resolving one player never double-applies a result.
+- **Content (SwiftData) vs. match state (`GameSession`).** `Clue` and `Category`
+  hold only content. Opened clues, crossed-out options, 50:50 use, players,
+  scores and Final Jeopardy wagers live in `GameSession`, keyed by `Clue.id` /
+  `PlayerState.id`. Editing a clue's options clears that clue's crossed-out
+  options and 50:50 lock (`clearChoiceState`); "Reactivate" resets a clue (or
+  all); "Reset All Scores" only touches players.
+- **Match state survives a relaunch** via `active_session.json` (inside the
+  sandbox container's Application Support, next to `Videos/`). Saved ~250 ms
+  after each change and when the app leaves the foreground. It holds opened
+  clues, crossed-out options, 50:50 locks and players, **not** the active clue
+  or buzzer state. On launch it is restored only if every clue ID in it exists
+  on the loaded board; otherwise it is discarded. Replacing the board
+  (`GameSession.resetForNewBoard`) clears clue-bound state and Final Jeopardy
+  wagers, keeps the roster and scores, and rewrites the file with no clue IDs.
+- **Final Jeopardy wagers live on `PlayerState`** (`finalWager`, `finalResult`),
+  so resolving one player never double-applies a result. A resolved wager can't
+  be changed until the result is undone.
 - **`ClueDraft` is a plain value type**, not `@State` scattered across ~15
   variables. `ClueEditorView` operates only on a `ClueDraft` binding, never
   a live `Clue`/`ModelContext`, so undo/discard reduces to `draft != snapshot`
   and nothing writes to SwiftData until the Host explicitly saves.
   `MediaAttachment` (`.none/.image/.audio/.video`) makes "at most one
   medium" a type-level invariant instead of a convention.
-- **Board export (`BoardStorage`) deliberately excludes `Players`** — it
-  saves the *board* (trivia content), not a session's roster/scores.
-  Loading a board is destructive; UI confirms before wiping the current one.
+- **Board export (`BoardStorage`) deliberately excludes players and all match
+  state** — it saves the *board* (trivia content), not a session. Format v4 is
+  `categories[] → clues[]` plus an optional `finalJeopardyClue`. Files from
+  versions 1–3 still import: columns sort A–Z, the old opened/crossed-out/50:50
+  fields are ignored (an old mid-game board imports unplayed). A file newer
+  than v4 is refused with a message. Loading a board is destructive; UI
+  confirms before wiping the current one.
 
 ## 4. Design system reference
 
@@ -164,11 +198,19 @@ aren't compatible with Host-defined board size).
 `xcodebuild` is available (see CLAUDE.md) and the project builds, but none of
 the items below have been exercised in a running app or checked visually:
 
-- **SwiftData lightweight migration** — `Clue`/`Players` picked up new
-  stored properties across sessions; untested against a real existing
-  `.store` file with old data. If Xcode complains on first run, delete the
-  app's container (`~/Library/Containers/`) and start fresh (acceptable —
-  pre-release data).
+- **SwiftData migration (known failure).** A store written by the pre-refactor
+  schema (`Clue.category: String`, `Players`, `CategoryInfo`) does **not** open
+  under this version: `Cannot migrate store in-place: constraint violation`
+  (checked on a store built from the old code). The failed open leaves the store
+  untouched. Path: with the old build (a signed build of `22bedea`, so it uses the
+  same sandbox container), **Save Board** (v3 file); move the old `default.store`,
+  `-shm`, `-wal` out of
+  `~/Library/Containers/com.gspwardhana.Jeopardy/Data/Library/Application Support/`
+  in Finder (command-line tools are blocked there); run this build; **Load Board**.
+  Done once, successfully, on 2026-12-07.
+  Roster and scores are not part of a board file, so note them first.
+  `JeopardyApp` still uses `.modelContainer(for:)`, so a failed open is a launch
+  crash, not a friendly screen.
 - **`.navigationBarBackButtonHidden(true)`** in `ClueEditorView` — intended
   to suppress the native back chevron on a macOS-hosted `NavigationStack`,
   but this modifier's behavior there (vs. its more established iOS/UIKit
@@ -187,8 +229,7 @@ the items below have been exercised in a running app or checked visually:
 
 ## 6. Known limitations
 
-- Orphaned `CategoryInfo` rows aren't cleaned up when a category's last
-  clue is deleted/renamed away (cosmetic — just unused rows in exports).
+- Column order is `displayOrder` with no reorder UI yet; new categories append.
 - No periodic sweep for orphaned video files if the app quits mid-edit
   (only the "Cancel right after fresh import" path cleans up).
 - `NSColor`/`NSImage` usage is macOS-only and un-guarded throughout —

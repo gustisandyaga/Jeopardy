@@ -144,4 +144,12 @@ extension Color {
     static let jeopardyBroadcastCompletedBottom = Color(hex: "#2F3A4C")
     static let jeopardyBroadcastText = Color.white                     // 19.6:1 on backdrop
     static let jeopardyBroadcastSecondaryText = Color(hex: "#A9BBD3")  // 10.0:1 on backdrop
+
+    // Broadcast footer + player bar. Slightly lifted from the backdrop (1.12:1,
+    // a common-region seam, not a component boundary); each player card sits
+    // one step above that with the same outline as the board's cards (3.3:1
+    // vs the bar, WCAG 1.4.11). White text: 17.5:1 on the bar, 15.0:1 on a
+    // player card; secondary text 9.0:1 / 7.6:1. See CLAUDE.md for APCA.
+    static let jeopardyBroadcastBar = Color(hex: "#0A1A2E")
+    static let jeopardyBroadcastPlayerCard = Color(hex: "#14283F")
 }

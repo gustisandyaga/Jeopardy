@@ -4,9 +4,10 @@
 //
 //  The blue category tile at the top of each column on the board.
 //  Also owns two small popups reached via the icon buttons in its corner:
-//   - an (i) info button showing/editing that category's rules (CategoryInfo.rulesText)
-//   - a pencil button to rename the category, which cascades to every Clue
-//     that currently uses this category name.
+//   - an (i) info button showing/editing that category's rules (Category.rulesText)
+//   - a pencil button to rename the category (Category.title). Its clues point
+//     at the Category object, so nothing else needs updating; renaming to a
+//     title another column already has merges the two.
 //
 //  Also reflects completion state: once every clue in this category has
 //  been opened, the tile dims to grey — mirroring ClueCardView's own
@@ -23,7 +24,7 @@ import SwiftUI
 import SwiftData
 
 struct CategoryHeader: View {
-    let title: String
+    let category: Category
     var isCompleted: Bool = false
     @Environment(\.modelContext) private var modelContext
     @AppStorage(BoardGridDensity.storageKey) private var gridDensityRaw: String = BoardGridDensity.comfortable.rawValue
@@ -36,6 +37,8 @@ struct CategoryHeader: View {
 
     @State private var isShowingRename = false
     @State private var renameDraft = ""
+
+    private var title: String { category.title }
 
     private var theme: BoardTheme {
         BoardTheme(rawValue: boardThemeRaw) ?? .parchment
@@ -137,7 +140,7 @@ struct CategoryHeader: View {
                 .accessibilityLabel("Rename category \(title)")
 
                 Button {
-                    rulesDraft = fetchOrCreateCategoryInfo().rulesText ?? ""
+                    rulesDraft = category.rulesText
                     isEditingRules = false
                     isShowingRules = true
                 } label: {
@@ -181,7 +184,7 @@ struct CategoryHeader: View {
             HStack {
                 if isEditingRules {
                     Button("Cancel") {
-                        rulesDraft = fetchOrCreateCategoryInfo().rulesText ?? ""
+                        rulesDraft = category.rulesText
                         isEditingRules = false
                     }
                     Spacer()
@@ -207,7 +210,7 @@ struct CategoryHeader: View {
             Text("Rename Category").font(.headline)
             TextField("Category name", text: $renameDraft)
                 .textFieldStyle(.roundedBorder)
-            Text("This renames the category for every clue currently under \"\(title)\".")
+            Text("Renames \"\(title)\". If another category already has that name, the two are merged.")
                 .font(.caption)
                 .foregroundColor(.secondary)
             HStack {
@@ -227,59 +230,24 @@ struct CategoryHeader: View {
 
     // MARK: - Data helpers
 
-    private func fetchOrCreateCategoryInfo() -> CategoryInfo {
-        let target = title
-        let descriptor = FetchDescriptor<CategoryInfo>(predicate: #Predicate<CategoryInfo> { info in
-            info.name == target
-        })
-        if let existing = try? modelContext.fetch(descriptor).first {
-            return existing
-        }
-        let created = CategoryInfo(name: target)
-        modelContext.insert(created)
-        return created
-    }
-
     private func saveRules() {
-        let info = fetchOrCreateCategoryInfo()
-        info.rulesText = rulesDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        category.rulesText = rulesDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         try? modelContext.save()
     }
 
     private func renameCategory() {
         let newName = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !newName.isEmpty, newName != title else { return }
+        guard !newName.isEmpty, newName != category.title else { return }
 
-        let oldTitle = title
-
-        // Move every clue in this category over to the new name
-        let clueDescriptor = FetchDescriptor<Clue>(predicate: #Predicate<Clue> { clue in
-            clue.category == oldTitle
-        })
-        if let clues = try? modelContext.fetch(clueDescriptor) {
-            for clue in clues {
-                clue.category = newName
-            }
-        }
-
-        // Rename (or merge into) the CategoryInfo record
-        let info = fetchOrCreateCategoryInfo()
-        let newNameDescriptor = FetchDescriptor<CategoryInfo>(predicate: #Predicate<CategoryInfo> { existing in
-            existing.name == newName
-        })
-        let existingInfoForNewName = try? modelContext.fetch(newNameDescriptor).first
-
-        if let existingInfoForNewName, existingInfoForNewName !== info {
-            // A category with the target name already exists — merge into it,
-            // keeping its rules unless it doesn't have any set yet.
-            if (existingInfoForNewName.rulesText ?? "").isEmpty {
-                existingInfoForNewName.rulesText = info.rulesText
-            }
-            modelContext.delete(info)
+        if let existing = CategoryStore.find(title: newName, in: modelContext, excluding: category) {
+            // A column with that name already exists — merge into it, keeping
+            // its rules unless it doesn't have any yet.
+            if existing.rulesText.isEmpty { existing.rulesText = category.rulesText }
+            for clue in Array(category.clues) { clue.category = existing }
+            modelContext.delete(category)
         } else {
-            info.name = newName
+            category.title = newName
         }
-
         try? modelContext.save()
     }
 }

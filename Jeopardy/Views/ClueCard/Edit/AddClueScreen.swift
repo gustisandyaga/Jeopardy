@@ -25,7 +25,7 @@ struct AddClueScreen: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @Query private var existingClues: [Clue]
+    @Query(sort: \Category.displayOrder) private var categories: [Category]
 
     @State private var draft = ClueDraft()
     @State private var isShowingDiscardConfirm = false
@@ -33,7 +33,7 @@ struct AddClueScreen: View {
     private let blankDraft = ClueDraft()
 
     private var existingCategories: [String] {
-        Array(Set(existingClues.map { $0.category })).sorted()
+        categories.map(\.title).sorted()
     }
 
     var body: some View {
@@ -72,7 +72,9 @@ struct AddClueScreen: View {
         // called this — see PROJECT.md's "Editor Layout, Save Validation,
         // Focus Cleanup, and a Real Edit Button" addendum.
         guard draft.isValid(isFinalJeopardy: isFinalJeopardy) else { return }
-        let newClue = draft.makeClue(isFinalJeopardy: isFinalJeopardy)
+        // The draft holds a title; resolve it to a Category only now, at Save.
+        let category = isFinalJeopardy ? nil : CategoryStore.resolve(title: draft.category, in: modelContext)
+        let newClue = draft.makeClue(isFinalJeopardy: isFinalJeopardy, category: category)
         modelContext.insert(newClue)
         try? modelContext.save()
         dismiss()

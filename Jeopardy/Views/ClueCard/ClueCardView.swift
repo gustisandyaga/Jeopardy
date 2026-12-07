@@ -15,6 +15,8 @@ struct ClueCardView: View {
     @AppStorage(BoardGridDensity.storageKey) private var gridDensityRaw: String = BoardGridDensity.comfortable.rawValue
     @AppStorage(BoardTheme.storageKey) private var boardThemeRaw: String = BoardTheme.parchment.rawValue
     let clue: Clue
+    /// Match state, passed in by the tile (this view stays purely visual).
+    let isOpened: Bool
 
     private var gridDensity: BoardGridDensity {
         BoardGridDensity(rawValue: gridDensityRaw) ?? .comfortable
@@ -47,8 +49,8 @@ struct ClueCardView: View {
         .frame(maxWidth: .infinity, minHeight: 120)
         // One VoiceOver element per tile: "$400, History, Not opened".
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(clue.points) dollars, \(clue.category)")
-        .accessibilityValue(clue.isOpened ? "Opened" : "Not opened")
+        .accessibilityLabel("\(clue.points) dollars, \(clue.category?.title ?? "")")
+        .accessibilityValue(isOpened ? "Opened" : "Not opened")
     }
 
     /// The sharp, fully-opaque card itself — sits on top of the blurred halo,
@@ -58,15 +60,15 @@ struct ClueCardView: View {
             // Opened-state foregrounds come from the theme and are opaque
             // (≥ 6.6:1 on Parchment, ≥ 9.5:1 on Broadcast) — not translucent
             // white on translucent grey, which measured ~1.5:1.
-            if clue.isOpened {
+            if isOpened {
                 Image(systemName: "checkmark.seal.fill")
                     .font(.system(size: 20))
                     .foregroundColor(theme.openedText)
             }
             Text("$\(clue.points)")
                 .font(.system(size: 24, weight: .bold, design: .serif))
-                .foregroundColor(clue.isOpened ? theme.openedText : .jeopardyAccent)
-                .strikethrough(clue.isOpened)
+                .foregroundColor(isOpened ? theme.openedText : .jeopardyAccent)
+                .strikethrough(isOpened)
         }
         .frame(maxWidth: .infinity, minHeight: 120)
         // Rounded corners break up the sharp aligned right-angle junctions
@@ -85,7 +87,7 @@ struct ClueCardView: View {
         // Broadcast only: the backdrop is so close to the card color that a
         // thin outline carries the card's boundary (WCAG 1.4.11).
         .overlay {
-            if let edge = clue.isOpened ? theme.openedEdge : theme.cardEdge {
+            if let edge = isOpened ? theme.openedEdge : theme.cardEdge {
                 RoundedRectangle(cornerRadius: gridDensity.cardCornerRadius)
                     .strokeBorder(edge, lineWidth: 1)
             }
@@ -95,7 +97,7 @@ struct ClueCardView: View {
     /// A very slight gradient rather than a flat fill: two perfectly uniform
     /// fields meeting at a hard edge maximize the Hermann grid response.
     private var cardFill: LinearGradient {
-        if clue.isOpened {
+        if isOpened {
             return theme.openedFill
         } else {
             return LinearGradient(

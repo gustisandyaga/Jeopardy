@@ -15,6 +15,6 @@ struct JeopardyApp: App {
             ContentView()
         }
         // Make sure ALL model types are listed here
-        .modelContainer(for: [Clue.self, Players.self, CategoryInfo.self])
+        .modelContainer(for: [Clue.self, Category.self])
     }
 }

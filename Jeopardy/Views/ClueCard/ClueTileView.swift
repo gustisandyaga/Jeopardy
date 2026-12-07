@@ -20,11 +20,10 @@ import SwiftData
 
 struct ClueTileView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(GameSession.self) private var session
     @AppStorage(BoardTheme.storageKey) private var boardThemeRaw: String = BoardTheme.parchment.rawValue
 
     let clue: Clue
-    @Binding var selectedPoints: Int
-    @Binding var activeClue: Clue?
     var onEdit: () -> Void
 
     @State private var isHovering = false
@@ -36,17 +35,16 @@ struct ClueTileView: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            NavigationLink(destination: ClueDetailView(clue: clue, selectedPoints: $selectedPoints, activeClue: $activeClue)) {
-                ClueCardView(clue: clue)
+            NavigationLink(destination: ClueDetailView(clue: clue)) {
+                ClueCardView(clue: clue, isOpened: isOpened)
             }
             .buttonStyle(.plain)
             .simultaneousGesture(TapGesture().onEnded {
-                selectedPoints = clue.points
-                activeClue = clue
+                session.selectClue(clue)
             })
             .accessibilityHint("Opens the clue")
             .accessibilityAction(named: "Edit Clue") { onEdit() }
-            .accessibilityAction(named: "Reactivate Clue") { clue.reactivate() }
+            .accessibilityAction(named: "Reactivate Clue") { session.reactivateClue(clue.id) }
             .accessibilityAction(named: "Delete Clue") { isConfirmingDelete = true }
 
             hoverMenu
@@ -57,7 +55,7 @@ struct ClueTileView: View {
         // attached media (including its managed video file), so it can't be
         // undone — say so before doing it.
         .confirmationDialog(
-            "Delete this \(clue.points)-point clue from \(clue.category)?",
+            "Delete this \(clue.points)-point clue from \(clue.category?.title ?? "this category")?",
             isPresented: $isConfirmingDelete,
             titleVisibility: .visible
         ) {
@@ -82,11 +80,11 @@ struct ClueTileView: View {
             Label("Delete Clue", systemImage: "trash")
         }
         Button {
-            clue.reactivate()
+            session.reactivateClue(clue.id)
         } label: {
             Label("Reactivate Clue", systemImage: "arrow.counterclockwise")
         }
-        .disabled(!clue.isOpened && clue.eliminatedChoiceIndices.isEmpty && !clue.fiftyFiftyUsed)
+        .disabled(!session.hasPlayState(for: clue.id))
     }
 
     private var hoverMenu: some View {
@@ -95,10 +93,10 @@ struct ClueTileView: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundColor(clue.isOpened ? theme.openedText : .white)
+                .foregroundColor(isOpened ? theme.openedText : .white)
                 .frame(width: 28, height: 28)
                 .background(
-                    Circle().fill(clue.isOpened ? Color.black.opacity(0.10) : Color.white.opacity(0.16))
+                    Circle().fill(isOpened ? Color.black.opacity(0.10) : Color.white.opacity(0.16))
                 )
                 .contentShape(Circle())
         }
@@ -115,9 +113,16 @@ struct ClueTileView: View {
         .help("Edit, delete, or reactivate this clue")
     }
 
+    private var isOpened: Bool { session.isOpened(clue.id) }
+
     private func deleteClue() {
         // Clean up any managed video file before removing the clue itself
         MediaStore.deleteVideo(filename: clue.videoFileName)
         modelContext.delete(clue)
+        try? modelContext.save()
+        // If that was the column's last clue, drop the now-empty category.
+        // (The session forgets this clue's match state via ContentView.)
+        CategoryStore.removeEmptyCategories(in: modelContext)
+        try? modelContext.save()
     }
 }

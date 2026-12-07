@@ -77,6 +77,9 @@ enum ClueEditField: Hashable {
 }
 
 struct ClueDraft: Equatable {
+    /// The category's TITLE, as typed. The draft never holds a `Category`
+    /// object (that would let editing touch SwiftData before Save); Save
+    /// resolves the title via `CategoryStore.resolve`.
     var category: String = ""
     var points: Int = 200
     var isCustomPoints: Bool = false
@@ -132,7 +135,7 @@ struct ClueDraft: Equatable {
     /// the inline-editing equivalent of the old
     /// `ClueFormView.populateFieldsIfNeeded()`.
     init(from clue: Clue) {
-        category = clue.category
+        category = clue.category?.title ?? ""
         points = clue.points
         if [200, 400, 600, 800, 1000].contains(clue.points) {
             isCustomPoints = false
@@ -174,11 +177,13 @@ struct ClueDraft: Equatable {
     }
 
     /// Applies this draft onto a live `Clue`, matching the field-by-field
-    /// assignment the old `ClueFormView.saveClue()` performed — including
-    /// resetting playthrough-only state (`eliminatedChoiceIndices`,
-    /// `fiftyFiftyUsed`) since editing options can shift indices.
-    func apply(to clue: Clue, isFinalJeopardy: Bool) {
-        clue.category = isFinalJeopardy ? "Final Jeopardy" : category
+    /// assignment the old `ClueFormView.saveClue()` performed. `category` is
+    /// the already-resolved relationship target (nil for Final Jeopardy).
+    /// Playthrough state is not on the clue any more; the caller clears the
+    /// clue's crossed-out options in `GameSession` since editing options can
+    /// shift indices.
+    func apply(to clue: Clue, isFinalJeopardy: Bool, category: Category?) {
+        clue.category = isFinalJeopardy ? nil : category
         clue.points = isFinalJeopardy ? 0 : effectivePoints
         clue.question = question
         clue.answer = answer
@@ -210,12 +215,10 @@ struct ClueDraft: Equatable {
         clue.isMultipleChoice = built != nil
         clue.choiceOptions = built?.options ?? []
         clue.correctChoiceIndex = built?.correctIndex ?? 0
-        clue.eliminatedChoiceIndices = []
-        clue.fiftyFiftyUsed = false
     }
 
     /// Builds a brand-new `Clue` from this draft (Add flow).
-    func makeClue(isFinalJeopardy: Bool) -> Clue {
+    func makeClue(isFinalJeopardy: Bool, category: Category?) -> Clue {
         let built = isMultipleChoice ? builtChoiceOptions() : nil
         var videoFileName: String?
         var imageData: Data?
@@ -228,7 +231,7 @@ struct ClueDraft: Equatable {
         }
 
         return Clue(
-            category: isFinalJeopardy ? "Final Jeopardy" : category,
+            category: isFinalJeopardy ? nil : category,
             question: question,
             answer: answer,
             points: isFinalJeopardy ? 0 : effectivePoints,

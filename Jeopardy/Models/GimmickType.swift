@@ -12,10 +12,10 @@
 //
 //  A "gimmick" is a game-show style help/power-up a player can use once per
 //  game (Phone-a-Friend, 50:50 — more can be added later, e.g. a "trap"
-//  that costs the target player points). Each Players row just tracks which
-//  gimmick raw values it has already used (see Players.usedGimmicks), so
-//  adding a new case here is enough for it to show up everywhere via
-//  `allCases` — no other model changes required.
+//  that costs the target player points). Each PlayerState tracks which
+//  gimmicks it has used (see PlayerState.hasUsed / setUsed), so a new case here
+//  shows up everywhere via `allCases`; PlayerState needs one new flag and a
+//  matching case in those two switches.
 //
 
 import SwiftUI

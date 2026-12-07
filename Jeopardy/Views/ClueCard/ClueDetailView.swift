@@ -23,15 +23,17 @@ import SwiftData
 
 struct ClueDetailView: View {
     let clue: Clue
-    @Binding var selectedPoints: Int
-    @Binding var activeClue: Clue?
     var startInEditMode: Bool = false
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Query private var existingClues: [Clue]
+    @Environment(GameSession.self) private var session
+    @Query(sort: \Category.displayOrder) private var categories: [Category]
 
-    @State private var showAnswer = false
+    /// The answer is showing for THIS clue (match state, so it follows the
+    /// session's reveal/hide intents rather than a local copy).
+    private var showAnswer: Bool { session.isAnswerRevealed && session.activeClueID == clue.id }
+
     @State private var isEditing: Bool
     @State private var editDraft = ClueDraft()
     @State private var editSnapshot = ClueDraft()
@@ -43,10 +45,8 @@ struct ClueDetailView: View {
     // Clue.needsAnnouncement / ClueAnnouncementView.
     @State private var isShowingAnnouncement: Bool
 
-    init(clue: Clue, selectedPoints: Binding<Int>, activeClue: Binding<Clue?>, startInEditMode: Bool = false) {
+    init(clue: Clue, startInEditMode: Bool = false) {
         self.clue = clue
-        self._selectedPoints = selectedPoints
-        self._activeClue = activeClue
         self.startInEditMode = startInEditMode
         self._isEditing = State(initialValue: startInEditMode)
         self._isShowingAnnouncement = State(initialValue: clue.needsAnnouncement && !startInEditMode)
@@ -60,7 +60,7 @@ struct ClueDetailView: View {
     }
 
     private var existingCategories: [String] {
-        Array(Set(existingClues.map { $0.category })).sorted()
+        categories.map(\.title).sorted()
     }
 
     var body: some View {
@@ -78,7 +78,9 @@ struct ClueDetailView: View {
             }
         }
         .onAppear {
-            activeClue = clue
+            // The tile's tap already selected this clue; this covers the
+            // edit path, which navigates here without a tap.
+            if session.activeClueID != clue.id { session.selectClue(clue) }
             if isEditing, !hasLoadedEditDraft {
                 editDraft = ClueDraft(from: clue)
                 editSnapshot = editDraft
@@ -86,8 +88,7 @@ struct ClueDetailView: View {
             }
         }
         .onDisappear {
-            selectedPoints = 0
-            activeClue = nil
+            session.closeActiveClue()
         }
     }
 
@@ -151,8 +152,15 @@ struct ClueDetailView: View {
         // path called this — see PROJECT.md's "Unverified / needs
         // confirmation" section.
         guard editDraft.isValid(isFinalJeopardy: clue.isFinalJeopardy) else { return }
-        editDraft.apply(to: clue, isFinalJeopardy: clue.isFinalJeopardy)
+        let category = clue.isFinalJeopardy ? nil : CategoryStore.resolve(title: editDraft.category, in: modelContext)
+        editDraft.apply(to: clue, isFinalJeopardy: clue.isFinalJeopardy, category: category)
         try? modelContext.save()
+        // Moving the clue may have emptied its old column.
+        CategoryStore.removeEmptyCategories(in: modelContext)
+        try? modelContext.save()
+        // Editing options can shift indices, so crossed-out options and the
+        // 50:50 lock no longer mean what they did.
+        session.clearChoiceState(for: clue.id)
         isEditing = false
     }
 
@@ -161,7 +169,7 @@ struct ClueDetailView: View {
     private var clueContent: some View {
         VStack(spacing: 20) {
             HStack {
-                Text(clue.category.uppercased()).font(.headline).foregroundColor(.secondary)
+                Text((clue.category?.title ?? "Final Jeopardy").uppercased()).font(.headline).foregroundColor(.secondary)
                 if clue.isDailyDouble {
                     Label("Daily Double", systemImage: "2.circle.fill")
                         .font(.caption.bold())
@@ -214,7 +222,7 @@ struct ClueDetailView: View {
             Button(showAnswer ? "Hide Answer" : "Reveal Answer") {
                 if showAnswer {
                     withMotionPreference(reduceMotion: reduceMotion, .spring(response: 0.35, dampingFraction: 0.8)) {
-                        showAnswer = false
+                        session.hideAnswer()
                     }
                 } else {
                     revealAnswer()
@@ -243,9 +251,8 @@ struct ClueDetailView: View {
     private func revealAnswer() {
         guard !showAnswer else { return }
         withMotionPreference(reduceMotion: reduceMotion, .spring(response: 0.35, dampingFraction: 0.8)) {
-            showAnswer = true
+            session.revealAnswer()
             SoundManager.instance.playSound(named: "reveal_ding")
-            clue.isOpened = true
         }
     }
 }

@@ -3,20 +3,21 @@ import SwiftData
 
 struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
-    @State private var selectedPoints: Int = 0
-    @State private var activeClue: Clue?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var session = GameSession(snapshotStore: SessionSnapshotStore())
+    /// onAppear can fire again (window reopened); restoring twice would roll
+    /// live state back to an older snapshot.
+    @State private var didRestoreSession = false
     @State private var isShowingAddClue = false // Control the pop-up
     @State private var isConfirmingLoad = false
     @State private var isConfirmingReset = false
     @State private var isConfirmingReactivateAll = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Every clue (including Final Jeopardy), so Reactivate All can tell
-    /// whether there's anything to reactivate.
+    /// Board content, observed only so the session can drop match state for
+    /// clues that were deleted (and keep its content references current).
     @Query private var allClues: [Clue]
-    private var playedClues: [Clue] {
-        allClues.filter { $0.isOpened || !$0.eliminatedChoiceIndices.isEmpty || $0.fiftyFiftyUsed }
-    }
+    @Query(sort: \Category.displayOrder) private var categories: [Category]
 
     @AppStorage(BoardTheme.storageKey) private var boardThemeRaw: String = BoardTheme.parchment.rawValue
     private var boardTheme: BoardTheme {
@@ -33,13 +34,11 @@ struct ContentView: View {
             NavigationStack {
                 VStack(spacing: 0) {
                     BoardGridView(
-                        selectedPoints: $selectedPoints,
-                        activeClue: $activeClue,
                         onCreateDummyBoard: createDummyBoard,
                         onImportBoard: importBoardAction,
                         onAddClue: { isShowingAddClue = true }
                     )
-                    FinalJeopardySectionView(selectedPoints: $selectedPoints, activeClue: $activeClue)
+                    FinalJeopardySectionView()
                 }
                 .navigationTitle("Jeopardy Board")
                 .toolbar {
@@ -101,8 +100,8 @@ struct ContentView: View {
                         } label: {
                             Label("Reactivate All", systemImage: "arrow.counterclockwise")
                         }
-                        .disabled(playedClues.isEmpty)
-                        .help(playedClues.isEmpty
+                        .disabled(session.playedClueCount == 0)
+                        .help(session.playedClueCount == 0
                               ? "Nothing to reactivate — no clue has been played yet"
                               : "Make every clue playable again, to play this board anew")
 
@@ -126,7 +125,7 @@ struct ContentView: View {
                     titleVisibility: .visible
                 ) {
                     Button("Choose File…", role: .destructive) {
-                        BoardStorage.importBoard(context: modelContext)
+                        BoardStorage.importBoard(context: modelContext, onImported: session.resetForNewBoard)
                     }
                     Button("Cancel", role: .cancel) {}
                 }
@@ -139,7 +138,7 @@ struct ContentView: View {
                     Button("Reactivate All") { reactivateAllClues() }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("\(playedClues.count) played clue\(playedClues.count == 1 ? "" : "s") will become unplayed, with crossed-out options and 50:50 cleared. Players and scores aren't changed.")
+                    Text("\(session.playedClueCount) played clue\(session.playedClueCount == 1 ? "" : "s") will become unplayed, with crossed-out options and 50:50 cleared. Players and scores aren't changed.")
                 }
                 .confirmationDialog(
                     "Reset Board",
@@ -157,11 +156,41 @@ struct ContentView: View {
                     Text("This replaces all current clues and category rules.")
                 }
             }
-            
-            BottomPlayerBar(activeCluePoints: selectedPoints, activeClue: activeClue)
-                .background(Color(NSColor.windowBackgroundColor))
+
+            BottomPlayerBar()
+                .background(boardTheme.barFill)
                 .shadow(color: .black.opacity(0.1), radius: 5, y: -2)
         }
+        // One session for the whole window; every board, clue and player view
+        // reads it from the environment (NavigationStack destinations, sheets
+        // and popovers inherit it).
+        .environment(session)
+        .onAppear(perform: restoreSession)
+        // Keep the session's content references current and let it drop state
+        // for deleted clues. Fires on add/delete, not on edits.
+        .onChange(of: allClues.map(\.id)) { _, _ in syncSessionContent() }
+        // Flush the debounced snapshot so the last change can't be lost.
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { session.saveNow() }
+        }
+    }
+
+    // MARK: - Session lifecycle
+
+    /// Direct fetches, not the @Query results: those may not be populated yet
+    /// on the first appearance, and an empty list would look like "every clue
+    /// was deleted".
+    private func restoreSession() {
+        guard !didRestoreSession else { return }
+        didRestoreSession = true
+        let clues = (try? modelContext.fetch(FetchDescriptor<Clue>())) ?? []
+        session.restoreSnapshot(validClueIDs: Set(clues.map(\.id)))
+        let cats = (try? modelContext.fetch(FetchDescriptor<Category>(sortBy: [SortDescriptor(\.displayOrder)]))) ?? []
+        session.loadContent(categories: cats, finalJeopardyClue: clues.first { $0.isFinalJeopardy })
+    }
+
+    private func syncSessionContent() {
+        session.loadContent(categories: categories, finalJeopardyClue: allClues.first { $0.isFinalJeopardy })
     }
 
     /// nil on non-macOS platforms — mirrors the toolbar's existing
@@ -170,32 +199,26 @@ struct ContentView: View {
     /// unavailable NSOpenPanel-based flow.
     private var importBoardAction: (() -> Void)? {
         #if os(macOS)
-        return { BoardStorage.importBoard(context: modelContext) }
+        return { BoardStorage.importBoard(context: modelContext, onImported: session.resetForNewBoard) }
         #else
         return nil
         #endif
     }
-    
+
     /// Resets playthrough state on every clue (Final Jeopardy included) so a
     /// finished or imported board can be played again. Content is untouched;
     /// players/scores are separate (see BottomPlayerBar's reset).
     private func reactivateAllClues() {
         withMotionPreference(reduceMotion: reduceMotion) {
-            allClues.forEach { $0.reactivate() }
-            selectedPoints = 0
-            try? modelContext.save()
+            session.reactivateAll()
         }
     }
 
     private func clearBoard() {
         withMotionPreference(reduceMotion: reduceMotion) {
             do {
-                let currentClues = try modelContext.fetch(FetchDescriptor<Clue>())
-                currentClues.forEach { MediaStore.deleteVideo(filename: $0.videoFileName) }
-                try modelContext.delete(model: Clue.self)
-                try modelContext.delete(model: CategoryInfo.self)
-                selectedPoints = 0
-                try modelContext.save()
+                try BoardStorage.deleteWholeBoard(in: modelContext)
+                session.resetForNewBoard()
             } catch {
                 print("Failed to reset board: \(error.localizedDescription)")
             }
@@ -205,15 +228,16 @@ struct ContentView: View {
     private func createDummyBoard() {
         clearBoard()
 
-        let categories = ["History", "Science", "Movies", "Music", "Geography"]
+        let titles = ["History", "Science", "Movies", "Music", "Geography"]
         let pointValues = [200, 400, 600, 800, 1000]
         withMotionPreference(reduceMotion: reduceMotion) {
-            for category in categories {
-                modelContext.insert(CategoryInfo(name: category))
+            for (order, title) in titles.enumerated() {
+                let category = Category(title: title, displayOrder: order)
+                modelContext.insert(category)
                 for (clueIndex, points) in pointValues.enumerated() {
                     modelContext.insert(Clue(
                         category: category,
-                        question: "Sample question \(clueIndex + 1) for \(category)",
+                        question: "Sample question \(clueIndex + 1) for \(title)",
                         answer: "Sample answer \(clueIndex + 1)",
                         points: points
                     ))

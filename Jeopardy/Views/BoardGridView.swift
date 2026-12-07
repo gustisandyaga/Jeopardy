@@ -2,15 +2,11 @@ import SwiftUI
 import SwiftData
 
 struct BoardGridView: View {
-    @Environment(\.modelContext) private var modelContext
-    @Query(
-        filter: #Predicate<Clue> { clue in clue.isFinalJeopardy == false },
-        sort: [SortDescriptor(\Clue.points)]
-    )
-    private var clues: [Clue]
-
-    @Binding var selectedPoints: Int
-    @Binding var activeClue: Clue?
+    @Environment(GameSession.self) private var session
+    /// Columns, left to right. Each category's clues are the regular board
+    /// clues only (Final Jeopardy has no category).
+    @Query(sort: [SortDescriptor(\Category.displayOrder), SortDescriptor(\Category.title)])
+    private var categories: [Category]
 
     /// Entry points surfaced by `EmptyBoardStateView` when the board has no
     /// clues yet. These just call back up to ContentView's existing logic
@@ -34,8 +30,8 @@ struct BoardGridView: View {
 
     private let columnWidth: CGFloat = 200
 
-    var categories: [String] {
-        Array(Set(clues.map { $0.category })).sorted()
+    private func sortedClues(in category: Category) -> [Clue] {
+        category.clues.sorted { $0.points < $1.points }
     }
 
     /// A category counts as "completed" once it has at least one clue and
@@ -43,9 +39,9 @@ struct BoardGridView: View {
     /// a category that's never had clues added from being (incorrectly)
     /// shown as done — vacuous truth on an empty filter would otherwise
     /// mark it complete with nothing actually answered.
-    private func isCategoryCompleted(_ category: String) -> Bool {
-        let categoryClues = clues.filter { $0.category == category }
-        return !categoryClues.isEmpty && categoryClues.allSatisfy { $0.isOpened }
+    private func isCategoryCompleted(_ category: Category) -> Bool {
+        let categoryClues = category.clues
+        return !categoryClues.isEmpty && categoryClues.allSatisfy { session.isOpened($0.id) }
     }
 
     var body: some View {
@@ -66,11 +62,8 @@ struct BoardGridView: View {
         // rest of the app keeps following the system's light/dark mode.
         // See BoardTheme.swift and PROJECT.md "Color Theme" addendum.
         .background(theme.backdrop)
-        .onAppear {
-            selectedPoints = 0
-        }
         .navigationDestination(item: $editingClue) { clue in
-            ClueDetailView(clue: clue, selectedPoints: $selectedPoints, activeClue: $activeClue, startInEditMode: true)
+            ClueDetailView(clue: clue, startInEditMode: true)
         }
     }
 
@@ -88,8 +81,8 @@ struct BoardGridView: View {
                     // visibly sliding underneath it while scrolling.
                     HStack(alignment: .top, spacing: gridDensity.columnSpacing) {
                         Spacer(minLength: 0)
-                        ForEach(categories, id: \.self) { category in
-                            CategoryHeader(title: category, isCompleted: isCategoryCompleted(category))
+                        ForEach(categories) { category in
+                            CategoryHeader(category: category, isCompleted: isCategoryCompleted(category))
                                 .frame(width: columnWidth)
                         }
                         Spacer(minLength: 0)
@@ -102,14 +95,11 @@ struct BoardGridView: View {
                     ScrollView(.vertical) {
                         HStack(alignment: .top, spacing: gridDensity.columnSpacing) {
                             Spacer(minLength: 0)
-                            ForEach(categories, id: \.self) { category in
+                            ForEach(categories) { category in
                                 VStack(spacing: gridDensity.rowSpacing) {
-                                    let categoryClues = clues.filter { $0.category == category }
-                                    ForEach(categoryClues) { clue in
+                                    ForEach(sortedClues(in: category)) { clue in
                                         ClueTileView(
                                             clue: clue,
-                                            selectedPoints: $selectedPoints,
-                                            activeClue: $activeClue,
                                             onEdit: { editingClue = clue }
                                         )
                                         .frame(width: columnWidth, height: 120)

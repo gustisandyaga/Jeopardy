@@ -29,6 +29,7 @@
 import SwiftUI
 
 struct MultipleChoiceOptionsView: View {
+    @Environment(GameSession.self) private var session
     let clue: Clue
     let showAnswer: Bool
     let onCorrectSelected: () -> Void
@@ -43,7 +44,7 @@ struct MultipleChoiceOptionsView: View {
     }
 
     private func optionRow(index: Int, option: String) -> some View {
-        let isEliminated = clue.eliminatedChoiceIndices.contains(index)
+        let isEliminated = session.isEliminated(index, in: clue.id)
         let isCorrect = index == clue.correctChoiceIndex
         let letter = choiceLetter(for: index)
 
@@ -52,7 +53,7 @@ struct MultipleChoiceOptionsView: View {
             if isCorrect {
                 onCorrectSelected()
             } else {
-                toggleElimination(index)
+                session.toggleChoiceElimination(index, in: clue.id)
             }
         } label: {
             HStack {
@@ -90,13 +91,5 @@ struct MultipleChoiceOptionsView: View {
         if showAnswer && isCorrect { return Color.jeopardyCorrect.opacity(0.22) }
         if isEliminated { return Color.gray.opacity(0.12) }
         return Color.jeopardyInfo.opacity(0.08)
-    }
-
-    private func toggleElimination(_ index: Int) {
-        if let pos = clue.eliminatedChoiceIndices.firstIndex(of: index) {
-            clue.eliminatedChoiceIndices.remove(at: pos)
-        } else {
-            clue.eliminatedChoiceIndices.append(index)
-        }
     }
 }

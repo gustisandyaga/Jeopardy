@@ -105,6 +105,58 @@ enum BoardTheme: String, CaseIterable, Identifiable {
         }
     }
 
+    // MARK: Final Jeopardy footer and player bar
+    //
+    // The strips under the board. Parchment keeps following the system
+    // window color/light-dark mode (the Parchment backdrop is scoped to the
+    // grid only — CLAUDE.md rule 5). Broadcast is a fixed dark navy, so the
+    // whole screen reads as one dark set instead of a dark board over a light
+    // strip. Controls inside a dark bar render with the dark color scheme.
+
+    var barFill: Color {
+        switch self {
+        case .parchment: return Color(nsColor: .windowBackgroundColor)
+        case .broadcast: return .jeopardyBroadcastBar
+        }
+    }
+
+    var barText: Color {
+        switch self {
+        case .parchment: return .primary
+        case .broadcast: return .jeopardyBroadcastText
+        }
+    }
+
+    var barSecondaryText: Color {
+        switch self {
+        case .parchment: return .secondary
+        case .broadcast: return .jeopardyBroadcastSecondaryText
+        }
+    }
+
+    var playerCardFill: Color {
+        switch self {
+        case .parchment: return Color(nsColor: .windowBackgroundColor)
+        case .broadcast: return .jeopardyBroadcastPlayerCard
+        }
+    }
+
+    /// Outline on player cards. nil in Parchment (the drop shadow separates them).
+    var playerCardEdge: Color? {
+        switch self {
+        case .parchment: return nil
+        case .broadcast: return .jeopardyBroadcastEdge
+        }
+    }
+
+    /// nil = follow the system.
+    var barColorScheme: ColorScheme? {
+        switch self {
+        case .parchment: return nil
+        case .broadcast: return .dark
+        }
+    }
+
     // MARK: Completed category header
 
     var completedFill: LinearGradient {
@@ -114,5 +166,18 @@ enum BoardTheme: String, CaseIterable, Identifiable {
         case .broadcast: colors = [.jeopardyBroadcastCompletedTop, .jeopardyBroadcastCompletedBottom]
         }
         return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+
+extension View {
+    /// Forces the theme's color scheme on a footer/bar subtree (Broadcast =
+    /// dark) so system controls and adaptive tokens inside it match its fill.
+    @ViewBuilder
+    func barColorScheme(of theme: BoardTheme) -> some View {
+        if let scheme = theme.barColorScheme {
+            self.environment(\.colorScheme, scheme)
+        } else {
+            self
+        }
     }
 }

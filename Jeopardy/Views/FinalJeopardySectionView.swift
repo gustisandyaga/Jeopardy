@@ -12,27 +12,36 @@ import SwiftData
 
 struct FinalJeopardySectionView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(GameSession.self) private var session
     @Query(filter: #Predicate<Clue> { clue in clue.isFinalJeopardy == true })
     private var finalJeopardyClues: [Clue]
 
-    @Binding var selectedPoints: Int
-    @Binding var activeClue: Clue?
+    @AppStorage(BoardTheme.storageKey) private var boardThemeRaw: String = BoardTheme.parchment.rawValue
 
     @State private var isConfirmingRemove = false
+
+    private var theme: BoardTheme {
+        BoardTheme(rawValue: boardThemeRaw) ?? .parchment
+    }
 
     private var finalClue: Clue? { finalJeopardyClues.first }
 
     var body: some View {
         // No Divider and no outer top padding: the board's backdrop ends
-        // exactly where this footer's window-colored region begins, and that
-        // color change IS the separator (Gestalt common region). The old
-        // Divider plus `.padding(.vertical, 8)` left an 8pt strip of bare
-        // window color above a stray line.
+        // exactly where this footer's region begins, and that color change IS
+        // the separator (Gestalt common region). The old Divider plus
+        // `.padding(.vertical, 8)` left an 8pt strip of bare window color
+        // above a stray line.
+        //
+        // Fill and text come from the BoardTheme, so under Broadcast the
+        // footer is dark with the board (it used to stay a light system strip
+        // below a dark board). Parchment still follows the system appearance.
         VStack(spacing: 8) {
             HStack {
                 Image(systemName: "star.fill").foregroundColor(.jeopardyGold)
                     .accessibilityHidden(true)
                 Text("FINAL JEOPARDY").font(.system(size: 14, weight: .heavy))
+                    .foregroundColor(theme.barText)
                 Spacer()
 
                 if finalClue == nil {
@@ -40,6 +49,7 @@ struct FinalJeopardySectionView: View {
                         AddClueScreen(isFinalJeopardy: true)
                     } label: {
                         Label("Add Final Jeopardy Clue", systemImage: "plus.circle")
+                            .foregroundColor(theme.barText)
                     }
                     .buttonStyle(.plain)
                 } else {
@@ -47,6 +57,7 @@ struct FinalJeopardySectionView: View {
                         isConfirmingRemove = true
                     } label: {
                         Label("Remove", systemImage: "trash")
+                            .foregroundColor(theme.barText)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Remove Final Jeopardy clue")
@@ -55,16 +66,16 @@ struct FinalJeopardySectionView: View {
             .padding(.horizontal)
 
             if let finalClue {
-                NavigationLink(destination: ClueDetailView(clue: finalClue, selectedPoints: $selectedPoints, activeClue: $activeClue)) {
+                NavigationLink(destination: ClueDetailView(clue: finalClue)) {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Final Jeopardy Ready!")
                                 .font(.subheadline)
                                 .lineLimit(2)
-                                .foregroundColor(.primary)
-                            Text(finalClue.isOpened ? "Opened" : "Not opened yet — tap to open or edit")
+                                .foregroundColor(theme.barText)
+                            Text(session.isOpened(finalClue.id) ? "Opened" : "Not opened yet — tap to open or edit")
                                 .font(.caption2)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(theme.barSecondaryText)
                         }
                         Spacer()
                         Image(systemName: "chevron.right.circle.fill")
@@ -78,13 +89,12 @@ struct FinalJeopardySectionView: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal)
                 .simultaneousGesture(TapGesture().onEnded {
-                    selectedPoints = 0
-                    activeClue = finalClue
+                    session.selectClue(finalClue)
                 })
             } else {
                 Text("Optional — add a Final Jeopardy clue to play a bonus round after the board is cleared.")
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(theme.barSecondaryText)
                     .padding(.horizontal)
                     .padding(.bottom)
             }
@@ -92,7 +102,8 @@ struct FinalJeopardySectionView: View {
         .padding(.top, 12)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity)
-        .background(Color(NSColor.windowBackgroundColor))
+        .background(theme.barFill)
+        .barColorScheme(of: theme)
         // (Nielsen #5) Removing also deletes the clue's attached media.
         .confirmationDialog(
             "Remove the Final Jeopardy clue?",
@@ -110,5 +121,6 @@ struct FinalJeopardySectionView: View {
         guard let finalClue else { return }
         MediaStore.deleteVideo(filename: finalClue.videoFileName)
         modelContext.delete(finalClue)
+        try? modelContext.save()
     }
 }

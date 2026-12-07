@@ -1,11 +1,11 @@
 import SwiftUI
-import SwiftData
 
 struct PlayerView: View {
-    // 1. Access the context from the environment
-        @Environment(\.modelContext) private var modelContext
-    
-    @Bindable var player: Players
+    @Environment(GameSession.self) private var session
+    @AppStorage(BoardTheme.storageKey) private var boardThemeRaw: String = BoardTheme.parchment.rawValue
+
+    /// A snapshot of this player; all changes go through `session` intents.
+    let player: PlayerState
     let currentCluePoints: Int
     let isFinalJeopardyActive: Bool
     /// The clue currently open in ClueDetailView, if any. Passed through so
@@ -15,13 +15,25 @@ struct PlayerView: View {
     @State private var isAdjustingScore = false
     @State private var isConfirmingReset = false
     @State private var isConfirmingRemove = false
-    
+
     // Consider this to be in ContentView
     @FocusState private var nameFocus: Bool
-    
+
+    private var theme: BoardTheme {
+        BoardTheme(rawValue: boardThemeRaw) ?? .parchment
+    }
+
+    private var nameBinding: Binding<String> {
+        Binding(get: { player.name }, set: { session.renamePlayer(player.id, to: $0) })
+    }
+
+    private var wagerBinding: Binding<Int?> {
+        Binding(get: { player.finalWager }, set: { session.submitFinalWager(playerID: player.id, wager: $0) })
+    }
+
     var body: some View {
         VStack(spacing: 12) {
-            TextField("Name", text: $player.name)
+            TextField("Name", text: nameBinding)
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.center)
                 .accessibilityLabel("Player name")
@@ -30,20 +42,20 @@ struct PlayerView: View {
             // We hide this for now
             // CONSIDER BRINGING IT BACK WHEN FUNCTION IS IMPLEMENTED
             // GimmickBar(player: player, activeClue: activeClue)
-            
+
             Text("\(player.score)")
                 .font(.system(size: 28, weight: .bold, design: .monospaced))
-                .foregroundColor(.primary)
+                .foregroundColor(theme.barText)
                 .accessibilityLabel("\(player.name) score")
                 .accessibilityValue("\(player.score) dollars")
-            
+
             if isFinalJeopardyActive {
                 finalJeopardyControls
             } else {
                 HStack {
-                    Button("-") { player.score -= currentCluePoints }
+                    Button("-") { session.adjustScore(playerID: player.id, by: -currentCluePoints) }
                         .accessibilityLabel("Subtract \(currentCluePoints) dollars from \(player.name)")
-                    Button("+") { player.score += currentCluePoints }
+                    Button("+") { session.adjustScore(playerID: player.id, by: currentCluePoints) }
                         .accessibilityLabel("Add \(currentCluePoints) dollars to \(player.name)")
                 }
                 .buttonStyle(.bordered)
@@ -51,9 +63,17 @@ struct PlayerView: View {
         }
         .padding()
         .frame(width: 180, height: isFinalJeopardyActive ? 190 : 150)
-        .background(Color(NSColor.windowBackgroundColor))
+        .background(theme.playerCardFill)
         .cornerRadius(10)
+        // Broadcast: a thin outline carries the card's edge against the dark
+        // bar (WCAG 1.4.11); Parchment keeps its shadow-only separation.
+        .overlay {
+            if let edge = theme.playerCardEdge {
+                RoundedRectangle(cornerRadius: 10).strokeBorder(edge, lineWidth: 1)
+            }
+        }
         .shadow(radius: 2)
+        .barColorScheme(of: theme)
         .contextMenu {
                 Button {
                     isAdjustingScore = true
@@ -67,10 +87,9 @@ struct PlayerView: View {
                     Label("Reset Score to 0", systemImage: "arrow.counterclockwise")
                 }
 
-                if !player.usedGimmicks.isEmpty {
+                if player.hasUsedAnyGimmick {
                     Button {
-                        player.resetGimmicks()
-                        try? modelContext.save()
+                        session.resetGimmicks(playerID: player.id)
                     } label: {
                         Label("Reset Power-ups", systemImage: "sparkles")
                     }
@@ -89,7 +108,7 @@ struct PlayerView: View {
             isPresented: $isConfirmingReset,
             titleVisibility: .visible
         ) {
-            Button("Reset Score", role: .destructive) { player.score = 0 }
+            Button("Reset Score", role: .destructive) { session.resetScore(playerID: player.id) }
             Button("Cancel", role: .cancel) {}
         }
         // (Nielsen #5) Removing a player also discards their score and
@@ -99,7 +118,7 @@ struct PlayerView: View {
             isPresented: $isConfirmingRemove,
             titleVisibility: .visible
         ) {
-            Button("Remove Player", role: .destructive) { deletePlayer() }
+            Button("Remove Player", role: .destructive) { session.removePlayer(player.id) }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Their score and wager are lost and can't be recovered.")
@@ -115,56 +134,32 @@ struct PlayerView: View {
 
     @ViewBuilder
     private var finalJeopardyControls: some View {
-        if player.finalJeopardyResult == "unresolved" {
-            TextField("Wager", value: $player.finalJeopardyWager, format: .number)
+        if player.finalResult == nil {
+            TextField("Wager", value: wagerBinding, format: .number)
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.center)
                 .help("This player's Final Jeopardy wager")
                 .accessibilityLabel("\(player.name) Final Jeopardy wager")
-                .onSubmit { try? modelContext.save() }
 
             HStack(spacing: 8) {
-                Button("Incorrect") { resolveFinalJeopardy(as: "incorrect") }
+                Button("Incorrect") { session.resolveFinalJeopardy(playerID: player.id, as: .incorrect) }
                     .foregroundColor(.jeopardyIncorrect)
-                Button("Correct") { resolveFinalJeopardy(as: "correct") }
+                Button("Correct") { session.resolveFinalJeopardy(playerID: player.id, as: .correct) }
             }
             .buttonStyle(.bordered)
-            .disabled(player.finalJeopardyWager <= 0)
+            .disabled((player.finalWager ?? 0) <= 0)
         } else {
-            Text("Wager: $\(player.finalJeopardyWager) — \(resultLabel)")
+            Text("Wager: $\(player.finalWager ?? 0) — \(resultLabel)")
                 .font(.caption)
-                .foregroundColor(player.finalJeopardyResult == "correct" ? .jeopardyCorrect : .jeopardyIncorrect)
-            Button("Undo Result", action: undoFinalJeopardyResult)
+                .foregroundColor(player.finalResult == .correct ? .jeopardyCorrect : .jeopardyIncorrect)
+            Button("Undo Result") { session.undoFinalResult(playerID: player.id) }
                 .buttonStyle(.bordered)
         }
     }
 
     private var resultLabel: String {
-        player.finalJeopardyResult == "correct" ? "Correct" : "Incorrect"
+        player.finalResult == .correct ? "Correct" : "Incorrect"
     }
-
-    private func resolveFinalJeopardy(as result: String) {
-        guard player.finalJeopardyResult == "unresolved", player.finalJeopardyWager > 0 else { return }
-        player.score += result == "correct" ? player.finalJeopardyWager : -player.finalJeopardyWager
-        player.finalJeopardyResult = result
-        try? modelContext.save()
-    }
-
-    private func undoFinalJeopardyResult() {
-        guard player.finalJeopardyResult != "unresolved" else { return }
-        player.score += player.finalJeopardyResult == "correct" ? -player.finalJeopardyWager : player.finalJeopardyWager
-        player.finalJeopardyResult = "unresolved"
-        try? modelContext.save()
-    }
-    
-    // 2. The core deletion logic
-        private func deletePlayer() {
-            // This marks the object for deletion in the database
-            modelContext.delete(player)
-            
-            // Note: You do not need to manually call 'save()' unless
-            // you have disabled autosave in your ModelContainer.
-        }
 }
 
 // MARK: - Manual / wager-style score adjustment
@@ -176,7 +171,8 @@ struct PlayerView: View {
 /// subtracts it, and "Set Score To…" overwrites it directly.
 struct ScoreAdjustmentView: View {
     @Environment(\.dismiss) private var dismiss
-    @Bindable var player: Players
+    @Environment(GameSession.self) private var session
+    let player: PlayerState
     var suggestedWager: Int = 0
 
     @State private var amountText: String = ""
@@ -215,7 +211,7 @@ struct ScoreAdjustmentView: View {
 
                 Section("Apply") {
                     Button {
-                        player.score += amount
+                        session.adjustScore(playerID: player.id, by: amount)
                         dismiss()
                     } label: {
                         Label("Mark Correct (+$\(max(amount, 0)))", systemImage: "checkmark.circle.fill")
@@ -223,7 +219,7 @@ struct ScoreAdjustmentView: View {
                     .disabled(amount <= 0)
 
                     Button {
-                        player.score -= amount
+                        session.adjustScore(playerID: player.id, by: -amount)
                         dismiss()
                     } label: {
                         Label("Mark Incorrect (-$\(max(amount, 0)))", systemImage: "xmark.circle.fill")
@@ -232,7 +228,7 @@ struct ScoreAdjustmentView: View {
                     .foregroundColor(.jeopardyIncorrect)
 
                     Button {
-                        player.score = amount
+                        session.setScore(playerID: player.id, to: amount)
                         dismiss()
                     } label: {
                         Label("Set Score To $\(amount)", systemImage: "equal.circle")
@@ -257,14 +253,20 @@ struct ScoreAdjustmentView: View {
 }
 
 struct BottomPlayerBar: View {
-    @Environment(\.modelContext) private var modelContext // Needed to save new players
-    @Query private var players: [Players]
-    let activeCluePoints: Int
-    let activeClue: Clue?
+    @Environment(GameSession.self) private var session
+    @AppStorage(BoardTheme.storageKey) private var boardThemeRaw: String = BoardTheme.parchment.rawValue
 
     @State private var isConfirmingResetAll = false
     @State private var isConfirmingResetFinalWagers = false
 
+    private var theme: BoardTheme {
+        BoardTheme(rawValue: boardThemeRaw) ?? .parchment
+    }
+
+    private var players: [PlayerState] { session.players }
+    private var activeClue: Clue? { session.activeClue }
+    /// Value of the clue on screen; 0 when none (and for Final Jeopardy).
+    private var activeCluePoints: Int { activeClue?.points ?? 0 }
     private var isFinalJeopardyActive: Bool { activeClue?.isFinalJeopardy == true }
     
     var body: some View {
@@ -274,9 +276,11 @@ struct BottomPlayerBar: View {
                 Spacer()
                 Text("Players")
                     .font(.headline)
+                    .foregroundColor(theme.barText)
                 
-                Button(action: addPlayer) { // Call the function here
+                Button { session.addPlayer() } label: {
                     Image(systemName: "person.badge.plus")
+                        .foregroundColor(theme.barText)
                 }
                 .buttonStyle(.plain)
                 .help("Add Player")
@@ -287,6 +291,7 @@ struct BottomPlayerBar: View {
                         isConfirmingResetAll = true
                     } label: {
                         Image(systemName: "arrow.counterclockwise.circle")
+                            .foregroundColor(theme.barText)
                     }
                     .buttonStyle(.plain)
                     .help("Reset All Scores to $0 and clear used power-ups")
@@ -297,6 +302,7 @@ struct BottomPlayerBar: View {
                         isConfirmingResetFinalWagers = true
                     } label: {
                         Label("Reset Final Wagers", systemImage: "dollarsign.arrow.circlepath")
+                            .foregroundColor(theme.barText)
                     }
                     .buttonStyle(.plain)
                     .help("Clear every Final Jeopardy wager and result without changing scores")
@@ -345,33 +351,16 @@ struct BottomPlayerBar: View {
         }
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
+        .barColorScheme(of: theme)
     }
 
     // MARK: - Logic
-    
-    private func addPlayer() {
-        // Create a new player with a default name
-        let newPlayer = Players(name: "New Player", score: 0)
-        
-        // Insert it into the SwiftData context
-        modelContext.insert(newPlayer)
-        
-        // SwiftData automatically saves, and the @Query updates the UI!
-    }
 
     private func resetAllScores() {
-        for player in players {
-            player.score = 0
-            player.resetGimmicks()
-        }
-        try? modelContext.save()
+        session.resetScores()
     }
 
     private func resetFinalJeopardyWagers() {
-        for player in players {
-            player.finalJeopardyWager = 0
-            player.finalJeopardyResult = "unresolved"
-        }
-        try? modelContext.save()
+        session.resetWagers()
     }
 }
