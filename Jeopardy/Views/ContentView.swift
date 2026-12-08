@@ -204,6 +204,9 @@ struct ContentView: View {
         session.restoreSnapshot(validClueIDs: Set(clues.map(\.id)))
         let cats = (try? modelContext.fetch(FetchDescriptor<Category>(sortBy: [SortDescriptor(\.displayOrder)]))) ?? []
         session.loadContent(categories: cats, finalJeopardyClue: clues.first { $0.isFinalJeopardy })
+        // Videos no clue references (a crash, a discarded edit, an old board). Once per launch, before
+        // any editor can be open; it fetches clues itself and deletes nothing if that fetch fails.
+        BoardStorage.pruneOrphanedVideos(in: modelContext)
     }
 
     private func syncSessionContent() {

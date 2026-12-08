@@ -66,6 +66,8 @@ struct ClueEditorView: View {
 
     @FocusState private var focusedField: ClueEditField?
     @State private var isShowingHelp = false
+    /// A large video is being compressed (see MediaAttachmentSection): Save waits for it.
+    @State private var isProcessingMedia = false
 
     @State private var undoStack: [ClueDraft] = []
     @State private var isApplyingUndo = false
@@ -136,7 +138,8 @@ struct ClueEditorView: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button(isNewClue ? "Add" : "Save") { save() }
-                    .disabled(!draft.isValid(isFinalJeopardy: isFinalJeopardyMode))
+                    .disabled(!draft.isValid(isFinalJeopardy: isFinalJeopardyMode) || isProcessingMedia)
+                    .help(isProcessingMedia ? "Wait for the video to finish compressing, or cancel it." : "")
             }
             ToolbarItem(placement: .automatic) {
                 Button {
@@ -186,6 +189,7 @@ struct ClueEditorView: View {
             MediaAttachmentSection(
                 media: $draft.media,
                 answerImageData: $draft.answerImageData,
+                isProcessing: $isProcessingMedia,
                 isShowingHelp: isShowingHelp
             )
             questionAnswerSection
@@ -324,7 +328,7 @@ struct ClueEditorView: View {
 
     private func save() {
         focusedField = nil
-        guard draft.isValid(isFinalJeopardy: isFinalJeopardyMode) else { return }
+        guard draft.isValid(isFinalJeopardy: isFinalJeopardyMode), !isProcessingMedia else { return }
         onSave()
     }
 

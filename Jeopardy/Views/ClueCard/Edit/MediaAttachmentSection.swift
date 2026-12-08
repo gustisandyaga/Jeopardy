@@ -34,7 +34,19 @@ import AppKit
 struct MediaAttachmentSection: View {
     @Binding var media: MediaAttachment
     @Binding var answerImageData: Data?
+    /// True while a large video is being compressed. The editor disables Save meanwhile, so the
+    /// clue can't be saved (or the editor closed) with the video half-attached.
+    @Binding var isProcessing: Bool
     let isShowingHelp: Bool
+
+    /// A video being attached: copied at once if small, compressed (with progress) if large.
+    private struct VideoJob: Equatable {
+        var fileName: String
+        /// nil until the export reports progress (also covers the quick direct-copy case).
+        var fraction: Double?
+    }
+    @State private var videoJob: VideoJob?
+    @State private var videoTask: Task<Void, Never>?
 
     @State private var isImportingMedia = false
     @State private var isTargetedMedia = false
@@ -58,10 +70,12 @@ struct MediaAttachmentSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Button("Attach Media") { isImportingMedia = true }
+                            .disabled(videoJob != nil)
                         #if os(macOS)
                         Button("Paste") { pasteMediaFromPasteboard() }
+                            .disabled(videoJob != nil)
                         #endif
-                        if !media.isNone {
+                        if !media.isNone && videoJob == nil {
                             Image(systemName: "checkmark.circle.fill").foregroundColor(.jeopardyCorrect)
                                 .accessibilityLabel("Media attached")
                             if case .image = media {
@@ -80,9 +94,13 @@ struct MediaAttachmentSection: View {
                         Spacer()
                         Image(systemName: mediaIcon).foregroundColor(.secondary).accessibilityHidden(true)
                     }
-                    Text(mediaStatusText)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+                    if let job = videoJob {
+                        videoProgressRow(job)
+                    } else {
+                        Text(mediaStatusText)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
                 }
             }
             .fileImporter(
@@ -108,6 +126,8 @@ struct MediaAttachmentSection: View {
                 initialVideoFilename = filename
             }
         }
+        // Leaving the editor mid-compression stops it and cleans up (see attachVideo).
+        .onDisappear { videoTask?.cancel() }
         .alert(
             "Couldn't Attach File",
             isPresented: Binding(
@@ -168,6 +188,8 @@ struct MediaAttachmentSection: View {
     /// `mediaErrorMessage` — none of them silently no-op the way the old
     /// `try?`-based importers did.
     private func importMedia(from url: URL) {
+        // Images and audio are read right here, so scoped access only needs to last this call.
+        // A video is handled in a task, which opens its own access (see attachVideo).
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
 
@@ -182,11 +204,7 @@ struct MediaAttachmentSection: View {
             pendingOriginalImageData = data
             isCropping = true
         } else if let type, type.conforms(to: .movie) || type.conforms(to: .video) {
-            guard let filename = MediaStore.importVideo(from: url) else {
-                mediaErrorMessage = "\"\(url.lastPathComponent)\" couldn't be imported as a video."
-                return
-            }
-            replaceMedia(with: .video(filename: filename))
+            attachVideo(from: url)
         } else if let type, type.conforms(to: .audio) {
             guard let data = try? Data(contentsOf: url) else {
                 mediaErrorMessage = "\"\(url.lastPathComponent)\" couldn't be read as an audio file."
@@ -219,13 +237,16 @@ struct MediaAttachmentSection: View {
             }
             return true
         } else if let matched = videoTypes.first(where: { provider.hasItemConformingToTypeIdentifier($0.identifier) }) {
+            // The provider's file only exists inside this callback, so take a private copy first
+            // (the compression, which can take a while, then works from that copy).
             provider.loadFileRepresentation(forTypeIdentifier: matched.identifier) { url, _ in
+                let staged = url.flatMap { Self.stageDroppedFile($0) }
                 DispatchQueue.main.async {
-                    guard let url, let filename = MediaStore.importVideo(from: url) else {
+                    guard let staged else {
                         mediaErrorMessage = "That video couldn't be imported."
                         return
                     }
-                    replaceMedia(with: .video(filename: filename))
+                    attachVideo(from: staged, deleteSourceWhenDone: true)
                 }
             }
             return true
@@ -244,6 +265,72 @@ struct MediaAttachmentSection: View {
 
         mediaErrorMessage = "That file type isn't supported for clue media."
         return false
+    }
+
+    // MARK: Video
+
+    /// Copies a drop provider's short-lived file somewhere that outlives its callback.
+    private nonisolated static func stageDroppedFile(_ url: URL) -> URL? {
+        let staged = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jeopardy-drop-\(UUID().uuidString)." + (url.pathExtension.isEmpty ? "mov" : url.pathExtension))
+        return (try? FileManager.default.copyItem(at: url, to: staged)) != nil ? staged : nil
+    }
+
+    /// Small files are copied at once; large ones are compressed in the background with progress
+    /// (see MediaStore). Cancel stops it and leaves the current media untouched.
+    private func attachVideo(from url: URL, deleteSourceWhenDone: Bool = false) {
+        videoTask?.cancel()
+        videoJob = VideoJob(fileName: url.lastPathComponent, fraction: nil)
+        isProcessing = true
+        AccessibilityNotification.Announcement("Adding video").post()
+
+        videoTask = Task {
+            defer { if deleteSourceWhenDone { try? FileManager.default.removeItem(at: url) } }
+            do {
+                let result = try await MediaStore.importVideo(from: url) { fraction in
+                    if videoJob != nil { videoJob?.fraction = fraction }
+                }
+                if Task.isCancelled {   // the editor closed or Cancel was pressed as it finished
+                    MediaStore.deleteVideo(filename: result.filename)
+                } else {
+                    replaceMedia(with: .video(filename: result.filename))
+                    if let reason = result.fallbackReason {
+                        mediaErrorMessage = "The video was attached, but \(reason)"
+                    }
+                    AccessibilityNotification.Announcement("Video added").post()
+                }
+            } catch is CancellationError {
+                // Cancelled on purpose: nothing to report, nothing left on disk.
+            } catch {
+                mediaErrorMessage = error.localizedDescription
+            }
+            videoJob = nil
+            isProcessing = false
+            videoTask = nil
+        }
+    }
+
+    /// Progress while a video is attached. Words and a number, not just a bar (WCAG 1.4.1), and
+    /// a Cancel button so a long compression is never a trap (Nielsen #3).
+    private func videoProgressRow(_ job: VideoJob) -> some View {
+        HStack(spacing: 8) {
+            if let fraction = job.fraction {
+                ProgressView(value: fraction)
+                    .frame(maxWidth: 160)
+                    .accessibilityLabel("Compressing video")
+                    .accessibilityValue("\(Int(fraction * 100)) percent")
+                Text("Compressing \(job.fileName)… \(Int(fraction * 100))%")
+            } else {
+                ProgressView().controlSize(.small)
+                Text("Adding \(job.fileName)…")
+            }
+            Button("Cancel") { videoTask?.cancel() }
+                .controlSize(.small)
+                .help("Stop and keep the current media")
+        }
+        .font(.caption2)
+        .foregroundColor(.secondary)
+        .lineLimit(1)
     }
 
     #if os(macOS)

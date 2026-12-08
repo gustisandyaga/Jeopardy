@@ -128,13 +128,17 @@ Jeopardy/
     SessionSnapshotStore.swift — reads/writes active_session.json (debounced
                                  snapshot of the above)
     CategoryStore.swift       — find/create a Category by title; remove empty ones
-    MediaStore.swift          — copies imported video into Application
-                                 Support so files survive sandbox/relaunch
-    BoardStorage.swift        — export/import the whole board to/from one
-                                 portable .json (NSSavePanel/NSOpenPanel,
-                                 macOS-only). Format v4; v1–3 import via a
-                                 legacy decoder. `deleteWholeBoard` is the one
-                                 safe way to clear a board
+    MediaStore.swift          — attaches a video: <= 8 MB copied as-is, larger
+                                 transcoded to .mp4 (AVAssetExportSession, 720p
+                                 or 1080p, never upscaled, progress + cancel);
+                                 `pruneOrphanedVideos` sweeps unreferenced files
+    BoardStorage.swift        — export/import the whole board (NSSavePanel/
+                                 NSOpenPanel, macOS-only): a portable .zip
+                                 (board.json + Videos/, via /usr/bin/ditto) or
+                                 an all-inline .json; load takes either.
+                                 Format v4; v1–3 import via a legacy decoder.
+                                 `deleteWholeBoard` is the one safe way to
+                                 clear a board
   Views/
     ContentView.swift         — top-level layout: board + Final Jeopardy +
                                  player bar + toolbar
@@ -201,7 +205,15 @@ Only the non-obvious rules that would cause a bug if violated:
   a filename; bytes live in `~/Library/Application Support/Jeopardy/Videos/`
   via `MediaStore` (a raw security-scoped URL wouldn't survive past the
   file-picker session in a sandboxed app). Image/audio are stored directly
-  as `Data` via `@Attribute(.externalStorage)`.
+  as `Data` via `@Attribute(.externalStorage)`. **Attaching a video**
+  (`MediaStore.importVideo`, async): up to 8 MB it is a plain copy (container kept);
+  larger is compressed to `<uuid>.mp4` with `AVAssetExportSession` (720p preset when the
+  rotation-corrected source fits 1280x720, else 1080p; the presets don't upscale), written to
+  a temp file and moved in, kept only if smaller (otherwise the original is stored and the
+  editor says why). The editor shows progress with a Cancel button and disables Save meanwhile.
+  A drop is first copied to a private temp file, because the drop provider's file only lives
+  inside its callback. At launch `BoardStorage.pruneOrphanedVideos` deletes files in `Videos/`
+  that no clue references (spares anything touched in the last hour, only plain files).
 - **Content (SwiftData) vs. match state (`GameSession`).** `Clue` and `Category`
   hold only content. Opened clues, crossed-out options, 50:50 use, players,
   scores and Final Jeopardy wagers live in `GameSession`, keyed by `Clue.id` /
@@ -227,7 +239,13 @@ Only the non-obvious rules that would cause a bug if violated:
   medium" a type-level invariant instead of a convention.
 - **Board export (`BoardStorage`) deliberately excludes players and all match
   state** — it saves the *board* (trivia content), not a session. Format v4 is
-  `categories[] → clues[]` plus an optional `finalJeopardyClue`. Files from
+  `categories[] → clues[]` plus an optional `finalJeopardyClue`. It travels as a
+  **.zip** (default: `board.json` at the root + `Videos/<name>` for only the videos a
+  clue references; a clue says `videoFile: "Videos/<name>"`) or as a single **.json**
+  (media inline as base64, no `videoFile`). Load sniffs the first bytes ("PK"), also accepts a
+  zip wrapped in one folder (Finder's Compress), and treats the archive as untrusted: only the
+  last path component of `videoFile` is used and symlinks / escapes are refused. Imported
+  videos get fresh UUID names. Files from
   versions 1–3 still import: columns sort A–Z, the old opened/crossed-out/50:50
   fields are ignored (an old mid-game board imports unplayed). A file newer
   than v4 is refused with a message. Loading a board is destructive; UI
@@ -355,8 +373,9 @@ the items below have been exercised in a running app or checked visually:
 ## 6. Known limitations
 
 - Column order is `displayOrder` with no reorder UI yet; new categories append.
-- No periodic sweep for orphaned video files if the app quits mid-edit
-  (only the "Cancel right after fresh import" path cleans up).
+- Orphaned video files are swept once per launch (`pruneOrphanedVideos`), not while running.
+- Save/Load of a .zip runs synchronously (a beachball for a very large board); only the
+  transcode on attach has a progress UI.
 - `NSColor`/`NSImage` usage is macOS-only and un-guarded throughout —
   fine while this is explicitly macOS-only, but needs `#if os(macOS)`
   treatment if ever extended to iOS/iPadOS directly (vs. a separate

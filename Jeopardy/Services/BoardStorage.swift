@@ -3,9 +3,18 @@
 //  Jeopardy
 //
 //  Exports/imports the entire board (categories, clues, media, Final
-//  Jeopardy clue) to a single self-contained JSON file so the Host can back
-//  up a board or reuse it later. Media (image/audio/video bytes) is embedded
-//  as base64 so the .json file is fully portable on its own.
+//  Jeopardy clue) so the Host can back up a board or reuse it later.
+//
+//  Two containers, one JSON schema (format version 4):
+//   - .zip (the default, "portable bundle"): `board.json` + a `Videos/` folder holding only the
+//     videos some clue references. Videos stay real files, so a board with a few videos isn't a
+//     multi-hundred-MB base64 string. Built and read with /usr/bin/ditto (no dependencies; a
+//     sandboxed app may run it, checked with an ad-hoc sandboxed binary).
+//   - .json: everything inline (image/audio/video as base64). Still saved and loaded, and the
+//     only form older versions of the app read.
+//  Loading sniffs the file's first bytes ("PK") rather than trusting the extension.
+//  In board.json a bundled video is `videoFile: "Videos/<name>"` (an optional key, absent in
+//  older files), an inline one is `videoDataBase64`.
 //
 //  File format
 //   - formatVersion 4 (current): categories[] each holding their clues[], plus
@@ -44,6 +53,8 @@ struct ClueExport: Codable {
     var videoDataBase64: String?
     var videoFileExtension: String?
     var answerImageDataBase64: String?
+    /// Relative path of the video inside a .zip bundle ("Videos/<name>"). nil in a .json file.
+    var videoFile: String?
 }
 
 struct CategoryExport: Codable {
@@ -206,7 +217,22 @@ enum BoardStorage {
 
     // MARK: - Building/applying an export (platform-independent, testable)
 
-    static func makeExport(context: ModelContext) -> BoardExport? {
+    /// How a clue's video travels in the export.
+    enum VideoPacking {
+        /// Inline base64 in the JSON (the single-file form).
+        case embedded
+        /// Copied into this folder (the bundle's `Videos/`) and referenced by `videoFile`.
+        case bundled(videosFolder: URL)
+    }
+
+    struct ExportResult {
+        var export: BoardExport
+        /// Clues that name a video file which is no longer on disk (exported without it).
+        var missingVideos: Int
+    }
+
+    static func makeExport(context: ModelContext, videos: VideoPacking = .embedded) -> ExportResult? {
+        var missing = 0
         do {
             let categories = try context.fetch(FetchDescriptor<Category>(
                 sortBy: [SortDescriptor(\.displayOrder), SortDescriptor(\.title)]))
@@ -218,30 +244,45 @@ enum BoardStorage {
                     title: category.title,
                     rulesText: category.rulesText,
                     displayOrder: category.displayOrder,
-                    clues: category.clues.sorted { $0.points < $1.points }.map { clueExport(for: $0) }
+                    clues: category.clues.sorted { $0.points < $1.points }.map { clueExport(for: $0, videos: videos, missing: &missing) }
                 )
             }
 
-            return BoardExport(
+            let export = BoardExport(
                 formatVersion: BoardExport.currentFormatVersion,
                 savedAt: Date(),
                 categories: categoryExports,
-                finalJeopardyClue: finalClue.map { clueExport(for: $0) }
+                finalJeopardyClue: finalClue.map { clueExport(for: $0, videos: videos, missing: &missing) }
             )
+            return ExportResult(export: export, missingVideos: missing)
         } catch {
             print("BoardStorage: failed to read board — \(error.localizedDescription)")
             return nil
         }
     }
 
-    private static func clueExport(for clue: Clue) -> ClueExport {
+    private static func clueExport(for clue: Clue, videos: VideoPacking, missing: inout Int) -> ClueExport {
         var videoBase64: String?
         var videoExt: String?
+        var videoFile: String?
         if let filename = clue.videoFileName {
             let url = MediaStore.url(for: filename)
-            if let data = try? Data(contentsOf: url) {
-                videoBase64 = data.base64EncodedString()
+            if FileManager.default.fileExists(atPath: url.path) {
                 videoExt = (filename as NSString).pathExtension
+                switch videos {
+                case .embedded:
+                    videoBase64 = (try? Data(contentsOf: url))?.base64EncodedString()
+                    if videoBase64 == nil { missing += 1; videoExt = nil }
+                case .bundled(let folder):
+                    do {
+                        try FileManager.default.copyItem(at: url, to: folder.appendingPathComponent(filename))
+                        videoFile = "Videos/" + filename
+                    } catch {
+                        missing += 1; videoExt = nil
+                    }
+                }
+            } else {
+                missing += 1
             }
         }
         return ClueExport(
@@ -257,7 +298,8 @@ enum BoardStorage {
             audioDataBase64: clue.audioData?.base64EncodedString(),
             videoDataBase64: videoBase64,
             videoFileExtension: videoExt,
-            answerImageDataBase64: clue.answerImageData?.base64EncodedString()
+            answerImageDataBase64: clue.answerImageData?.base64EncodedString(),
+            videoFile: videoFile
         )
     }
 
@@ -272,8 +314,9 @@ enum BoardStorage {
     /// contents of `export`. Destructive — callers should confirm with the
     /// Host first. Returns false (leaving the board as it was, as far as the
     /// context allows) if it couldn't be applied.
+    /// `bundleRoot` is the extracted .zip folder (the one holding `Videos/`), nil for a plain .json.
     @discardableResult
-    static func applyImport(_ export: BoardExport, to context: ModelContext) -> Bool {
+    static func applyImport(_ export: BoardExport, to context: ModelContext, bundleRoot: URL? = nil) -> Bool {
         do {
             try deleteWholeBoard(in: context)
 
@@ -285,12 +328,12 @@ enum BoardStorage {
                 )
                 context.insert(category)
                 for clueExport in categoryExport.clues {
-                    context.insert(makeClue(from: clueExport, category: category, isFinalJeopardy: false))
+                    context.insert(makeClue(from: clueExport, category: category, isFinalJeopardy: false, bundleRoot: bundleRoot))
                 }
             }
 
             if let finalExport = export.finalJeopardyClue {
-                context.insert(makeClue(from: finalExport, category: nil, isFinalJeopardy: true))
+                context.insert(makeClue(from: finalExport, category: nil, isFinalJeopardy: true, bundleRoot: bundleRoot))
             }
 
             try context.save()
@@ -321,9 +364,11 @@ enum BoardStorage {
         try context.save()
     }
 
-    private static func makeClue(from export: ClueExport, category: Category?, isFinalJeopardy: Bool) -> Clue {
+    private static func makeClue(from export: ClueExport, category: Category?, isFinalJeopardy: Bool, bundleRoot: URL?) -> Clue {
         var videoFileName: String?
-        if let base64 = export.videoDataBase64, let data = Data(base64Encoded: base64) {
+        if let relative = export.videoFile, let bundleRoot, let file = bundledVideo(named: relative, in: bundleRoot) {
+            videoFileName = try? MediaStore.copyIntoStore(file)
+        } else if let base64 = export.videoDataBase64, let data = Data(base64Encoded: base64) {
             videoFileName = MediaStore.writeVideoData(data, fileExtension: export.videoFileExtension ?? "mov")
         }
         return Clue(
@@ -344,42 +389,225 @@ enum BoardStorage {
         )
     }
 
-    // MARK: - macOS file panels
+    // MARK: - Orphaned videos
 
-    #if os(macOS)
-    static func exportBoard(context: ModelContext) {
-        guard let export = makeExport(context: context), let data = encodedData(from: export) else { return }
+    /// Deletes files in `Application Support/Jeopardy/Videos/` that no clue (including Final
+    /// Jeopardy) references: leftovers from a crash, a discarded edit, or an old board. Returns
+    /// how many were removed. Files touched in the last hour are spared (see
+    /// `MediaStore.pruneOrphanedVideos`). Call it at launch.
+    @discardableResult
+    static func pruneOrphanedVideos(in context: ModelContext, minimumAge: TimeInterval = 3600) -> Int {
+        guard let clues = try? context.fetch(FetchDescriptor<Clue>()) else { return 0 }   // unsure -> delete nothing
+        return MediaStore.pruneOrphanedVideos(keeping: Set(clues.compactMap(\.videoFileName)), minimumAge: minimumAge)
+    }
 
-        let panel = NSSavePanel()
-        panel.title = "Save Jeopardy Board"
-        panel.nameFieldStringValue = "JeopardyBoard.json"
-        panel.allowedContentTypes = [.json]
-        panel.canCreateDirectories = true
+    // MARK: - Portable bundle (.zip)
 
-        if panel.runModal() == .OK, let url = panel.url {
-            do {
-                try data.write(to: url)
-            } catch {
-                presentAlert(title: "Couldn't Save Board", message: error.localizedDescription)
+    enum BundleError: LocalizedError {
+        case toolFailed(String)
+        case notABoard
+        case missingBoardJSON
+
+        var errorDescription: String? {
+            switch self {
+            case .toolFailed(let detail): return "The archive couldn't be processed. \(detail)"
+            case .notABoard: return "That file isn't a Jeopardy board."
+            case .missingBoardJSON: return "The archive has no board.json, so it isn't a Jeopardy board."
             }
         }
     }
 
-    /// `onImported` runs only after the board was actually replaced, so the
+    /// `/usr/bin/ditto` ships with macOS and is allowed inside the app sandbox.
+    private static func ditto(_ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        process.arguments = arguments
+        let errors = Pipe()
+        process.standardError = errors
+        do { try process.run() } catch { throw BundleError.toolFailed(error.localizedDescription) }
+        let output = errors.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw BundleError.toolFailed(String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    /// Writes `board.json` + `Videos/` (only referenced videos) as a .zip at `destination`.
+    /// - Returns: how many referenced videos were missing on disk (exported without them).
+    @discardableResult
+    static func writeBundle(context: ModelContext, to destination: URL) throws -> Int {
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent("jeopardy-bundle-\(UUID().uuidString)", isDirectory: true)
+        let videos = staging.appendingPathComponent("Videos", isDirectory: true)
+        try fm.createDirectory(at: videos, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+
+        guard let result = makeExport(context: context, videos: .bundled(videosFolder: videos)),
+              let json = encodedData(from: result.export) else { throw BundleError.notABoard }
+        try json.write(to: staging.appendingPathComponent("board.json"))
+        // No board videos: leave the empty folder out so the archive is just board.json.
+        if (try? fm.contentsOfDirectory(atPath: videos.path))?.isEmpty ?? true { try? fm.removeItem(at: videos) }
+
+        let zip = fm.temporaryDirectory.appendingPathComponent("jeopardy-\(UUID().uuidString).zip")
+        defer { try? fm.removeItem(at: zip) }
+        // --norsrc: no AppleDouble (__MACOSX) clutter. Contents of `staging` land at the archive root.
+        try ditto(["-c", "-k", "--norsrc", staging.path, zip.path])
+
+        if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+        try fm.copyItem(at: zip, to: destination)
+        return result.missingVideos
+    }
+
+    /// An extracted bundle: the decoded board plus the folder that holds its `Videos/`.
+    /// Delete `root` when done.
+    struct ExtractedBundle {
+        var export: BoardExport
+        var bundleRoot: URL
+        var cleanupRoot: URL
+    }
+
+    static func extractBundle(at zipURL: URL) throws -> ExtractedBundle {
+        let fm = FileManager.default
+        let extracted = fm.temporaryDirectory.appendingPathComponent("jeopardy-import-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: extracted, withIntermediateDirectories: true)
+        do {
+            try ditto(["-x", "-k", zipURL.path, extracted.path])
+            // board.json at the root, or inside the one folder a Finder "Compress" wraps it in.
+            var root = extracted
+            if !fm.fileExists(atPath: root.appendingPathComponent("board.json").path) {
+                let children = (try? fm.contentsOfDirectory(at: extracted, includingPropertiesForKeys: [.isDirectoryKey],
+                                                            options: [.skipsHiddenFiles])) ?? []
+                let folders = children.filter { $0.lastPathComponent != "__MACOSX" && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+                if folders.count == 1, fm.fileExists(atPath: folders[0].appendingPathComponent("board.json").path) {
+                    root = folders[0]
+                } else {
+                    throw BundleError.missingBoardJSON
+                }
+            }
+            let data = try Data(contentsOf: root.appendingPathComponent("board.json"))
+            return ExtractedBundle(export: try decodeBoard(from: data), bundleRoot: root, cleanupRoot: extracted)
+        } catch {
+            try? fm.removeItem(at: extracted)
+            throw error
+        }
+    }
+
+    /// Resolves "Videos/<name>" inside an extracted bundle to a real, plain file inside it. The
+    /// archive is untrusted, so only the last path component is used and symlinks / escapes are refused.
+    static func bundledVideo(named relativePath: String, in root: URL) -> URL? {
+        let name = (relativePath as NSString).lastPathComponent
+        guard !name.isEmpty, name != ".", name != ".." else { return nil }
+        let file = root.appendingPathComponent("Videos", isDirectory: true).appendingPathComponent(name)
+        let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values?.isRegularFile == true, values?.isSymbolicLink != true,
+              file.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/") else { return nil }
+        return file
+    }
+
+    /// A zip starts with "PK\u{3}\u{4}" (or "PK\u{5}\u{6}" when empty).
+    static func isZipFile(at url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let head = (try? handle.read(upToCount: 2)) ?? Data()
+        return head == Data([0x50, 0x4B])
+    }
+
+    // MARK: - macOS file panels
+
+    #if os(macOS)
+
+    /// The "Format" popup in the Save panel: swaps the allowed type and the name's extension.
+    private final class FormatChooser: NSObject {
+        let panel: NSSavePanel
+        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        static let formats: [(title: String, type: UTType, ext: String)] = [
+            ("Portable bundle (.zip): board + videos", .zip, "zip"),
+            ("JSON only (.json): everything inline", .json, "json"),
+        ]
+
+        init(panel: NSSavePanel) {
+            self.panel = panel
+            super.init()
+            popup.addItems(withTitles: Self.formats.map(\.title))
+            popup.target = self
+            popup.action = #selector(changed)
+            changed()
+        }
+
+        var isZip: Bool { popup.indexOfSelectedItem == 0 }
+
+        @objc func changed() {
+            let format = Self.formats[popup.indexOfSelectedItem]
+            panel.allowedContentTypes = [format.type]
+            let base = (panel.nameFieldStringValue as NSString).deletingPathExtension
+            panel.nameFieldStringValue = (base.isEmpty ? "JeopardyBoard" : base) + "." + format.ext
+        }
+
+        var accessory: NSView {
+            let label = NSTextField(labelWithString: "Format:")
+            let stack = NSStackView(views: [label, popup])
+            stack.orientation = .horizontal
+            stack.spacing = 8
+            stack.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+            return stack
+        }
+    }
+
+    static func exportBoard(context: ModelContext) {
+        let panel = NSSavePanel()
+        panel.title = "Save Jeopardy Board"
+        panel.nameFieldStringValue = "JeopardyBoard.zip"
+        panel.canCreateDirectories = true
+        let chooser = FormatChooser(panel: panel)
+        panel.accessoryView = chooser.accessory
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            var missing = 0
+            if chooser.isZip {
+                missing = try writeBundle(context: context, to: url)
+            } else {
+                guard let result = makeExport(context: context), let data = encodedData(from: result.export) else {
+                    throw BundleError.notABoard
+                }
+                try data.write(to: url)
+                missing = result.missingVideos
+            }
+            if missing > 0 {
+                presentAlert(title: "Board Saved, With Missing Videos",
+                             message: "\(missing) clue(s) refer to a video file that is no longer on this Mac. The board was saved without \(missing == 1 ? "it" : "them").")
+            }
+        } catch {
+            presentAlert(title: "Couldn't Save Board", message: error.localizedDescription)
+        }
+    }
+
+    /// Accepts a .zip bundle or a standalone .json (decided by the file's first bytes, not its
+    /// extension). `onImported` runs only after the board was actually replaced, so the
     /// caller can reset match state that pointed at the old board's clues.
     static func importBoard(context: ModelContext, onImported: () -> Void = {}) {
         let panel = NSOpenPanel()
         panel.title = "Load Jeopardy Board"
-        panel.allowedContentTypes = [.json]
+        panel.allowedContentTypes = [.zip, .json]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
+        var cleanup: URL?
+        defer { if let cleanup { try? FileManager.default.removeItem(at: cleanup) } }
         do {
-            let data = try Data(contentsOf: url)
-            let export = try decodeBoard(from: data)
-            if applyImport(export, to: context) {
+            let export: BoardExport
+            var bundleRoot: URL?
+            if isZipFile(at: url) {
+                let bundle = try extractBundle(at: url)
+                export = bundle.export
+                bundleRoot = bundle.bundleRoot
+                cleanup = bundle.cleanupRoot
+            } else {
+                export = try decodeBoard(from: try Data(contentsOf: url))
+            }
+            if applyImport(export, to: context, bundleRoot: bundleRoot) {
                 onImported()
             } else {
                 presentAlert(title: "Couldn't Load Board", message: "The board could not be written. The current board may be incomplete.")
