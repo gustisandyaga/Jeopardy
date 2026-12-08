@@ -77,6 +77,10 @@ public struct CluePromptDTO: Codable, Equatable, Sendable, Identifiable {
     public var hasAudio: Bool
     /// Downscaled JPEG of the clue image, if it has one.
     public var imageThumbnailData: Data?
+    /// The clue has an image. `imageThumbnailData` is sent once per clue per connection and left nil
+    /// on later snapshots of the same clue, so this says "keep showing the one you have" (true) or
+    /// "there is no image" (false). Additive: an older Host omits it (false) and always sends the bytes.
+    public var hasImage: Bool
     /// This clue is a Daily Double. A tile only says so once it is opened (after the reveal), which is
     /// too late for the phone: it must know while the clue is live to show who answers. Additive:
     /// an older Host omits it and it reads as false.
@@ -93,7 +97,8 @@ public struct CluePromptDTO: Codable, Equatable, Sendable, Identifiable {
         hasVideo: Bool = false,
         hasAudio: Bool = false,
         imageThumbnailData: Data? = nil,
-        isDailyDouble: Bool = false
+        isDailyDouble: Bool = false,
+        hasImage: Bool? = nil
     ) {
         self.id = id
         self.categoryTitle = categoryTitle
@@ -106,11 +111,12 @@ public struct CluePromptDTO: Codable, Equatable, Sendable, Identifiable {
         self.hasAudio = hasAudio
         self.imageThumbnailData = imageThumbnailData
         self.isDailyDouble = isDailyDouble
+        self.hasImage = hasImage ?? (imageThumbnailData != nil)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, categoryTitle, pointValue, question, interactionMode, choices, eliminatedChoiceIndices
-        case hasVideo, hasAudio, imageThumbnailData, isDailyDouble
+        case hasVideo, hasAudio, imageThumbnailData, isDailyDouble, hasImage
     }
 
     public init(from decoder: Decoder) throws {
@@ -126,6 +132,7 @@ public struct CluePromptDTO: Codable, Equatable, Sendable, Identifiable {
         hasAudio = try c.decode(Bool.self, forKey: .hasAudio)
         imageThumbnailData = try c.decodeIfPresent(Data.self, forKey: .imageThumbnailData)
         isDailyDouble = try c.decodeIfPresent(Bool.self, forKey: .isDailyDouble) ?? false
+        hasImage = try c.decodeIfPresent(Bool.self, forKey: .hasImage) ?? (imageThumbnailData != nil)
     }
 }
 

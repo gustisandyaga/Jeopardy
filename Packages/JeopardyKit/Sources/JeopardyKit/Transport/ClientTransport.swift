@@ -24,4 +24,13 @@ public protocol ClientTransport: AnyObject {
     func connect() async throws
     func send(_ message: ClientMessage) async throws
     func disconnect()
+
+    /// Defaults to `.application`: the app answers `ping` with `pong` and gives up on a Host that has
+    /// been silent for too long. A transport that returns `.transport` keeps the link alive itself and
+    /// must end `events` (or yield `.disconnected`) when the link dies. See `KeepaliveOwner`.
+    var keepaliveOwner: KeepaliveOwner { get }
+}
+
+extension ClientTransport {
+    public var keepaliveOwner: KeepaliveOwner { .application }
 }

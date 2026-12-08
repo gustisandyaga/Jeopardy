@@ -263,6 +263,14 @@ Established facts and decisions (don't re-litigate without new evidence):
   +/- per pick and doesn't move control; Final is never auto-scored. Everything is a ledger in
   `GameSession+Scoring.swift` so Hide Answer, Unlock, Reset Buzzers and re-assigning a Daily Double
   undo it exactly. Manual +/- still works. Don't add a new way to change a score without a ledger entry.
+- **Wire economy (step 5 prep).** A clue's thumbnail (~100 KB) is sent once per clue per connection:
+  the coordinator omits `imageThumbnailData` on repeat snapshots (`hasImage` stays true) and
+  `PlayerSessionStore` caches the bytes by clue id, so views keep reading
+  `snapshot.activeClue.imageThumbnailData`. The `welcome` is the first snapshot (no duplicate after it).
+  Anything new that is big and unchanging per clue should follow the same pattern.
+- **Keepalive belongs to the transport** (`HostTransport` / `ClientTransport.keepaliveOwner`): `.application`
+  (the LAN default) gets the Host's `ping` + silence timeout and the phone's watchdog; `.transport` (a relay
+  that auto-answers a text "ping", PracticeHost) gets neither and MUST report a dead link itself.
 - **Dynamic colours must be `@Sendable`.** The target defaults to `@MainActor`, and UIKit resolves a
   `UIColor { traits in … }` off the main thread; an unannotated closure traps with
   `_dispatch_assert_queue_fail` (Swift 6). See `Color.adaptive` in `CompanionColors.swift`.

@@ -93,8 +93,9 @@ final class PlayerSessionStore {
     // MARK: - Tuning
 
     static let earlyTapCooldown: Duration = .milliseconds(250)
-    /// Silence longer than this on a live link means it is dead (the Host pings every 10 s).
-    static let silenceLimit: Duration = .seconds(25)
+    /// Silence longer than this on a live link means it is dead (the Host pings every 10 s). Only
+    /// applies to a transport that leaves keepalive to the app (`ClientTransport.keepaliveOwner`).
+    static let defaultSilenceLimit: Duration = .seconds(25)
     /// On returning to the foreground, suspect the link sooner: iOS suspends sockets.
     static let foregroundSilenceLimit: Duration = .seconds(15)
     static let maxReconnectAttempts = 12
@@ -130,6 +131,11 @@ final class PlayerSessionStore {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var lastHeard: ContinuousClock.Instant = .now
+    /// Tunable for tests; production keeps the defaults.
+    @ObservationIgnored var silenceLimit: Duration = PlayerSessionStore.defaultSilenceLimit
+    @ObservationIgnored var watchdogTick: Duration = .seconds(2)
+    /// The active clue's thumbnail, kept while the Host omits it from repeat snapshots (see `apply`).
+    @ObservationIgnored private var cachedThumbnail: (clueID: UUID, data: Data)?
     @ObservationIgnored private var earlyTapUntil: ContinuousClock.Instant?
     @ObservationIgnored private var pendingBuzzClueID: UUID?
     @ObservationIgnored private var optimisticClueID: UUID?
@@ -311,7 +317,8 @@ final class PlayerSessionStore {
     /// while the app was in the background, so a link that has been quiet for
     /// too long is dropped (and the run loop reconnects) instead of trusted.
     func appBecameActive() {
-        guard connectionState == .connected, !isPractice,
+        // A transport that owns its keepalive checks its own link; quiet app traffic proves nothing there.
+        guard connectionState == .connected, !isPractice, transport?.keepaliveOwner != .transport,
               ContinuousClock.now - lastHeard > Self.foregroundSilenceLimit else { return }
         transport?.disconnect()
     }
@@ -322,6 +329,7 @@ final class PlayerSessionStore {
         transport?.disconnect(); transport = nil
         connectionState = .idle
         snapshot = nil
+        cachedThumbnail = nil
         finalPlayers = nil
         notice = nil
         optimisticChoice = nil
@@ -421,17 +429,20 @@ final class PlayerSessionStore {
             return .dropped("Couldn't reach the Host.")
         }
 
-        let watchdog = Task { [weak self] in
+        // Only when the app owns keepalive. A transport that pings by itself (a relay's auto-answered
+        // "ping") reports a dead link on its own, and Practice has nothing to keep alive.
+        let watchdog: Task<Void, Never>? = transport.keepaliveOwner == .application ? Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
+                guard let tick = self?.watchdogTick else { return }
+                try? await Task.sleep(for: tick)
                 guard let self, mine == self.generation else { return }
-                if ContinuousClock.now - self.lastHeard > Self.silenceLimit {
+                if ContinuousClock.now - self.lastHeard > self.silenceLimit {
                     transport.disconnect()   // ends `events`; the loop reconnects
                     return
                 }
             }
-        }
-        defer { watchdog.cancel() }
+        } : nil
+        defer { watchdog?.cancel() }
 
         var joined = everJoined
         var endReason: String?
@@ -486,7 +497,27 @@ final class PlayerSessionStore {
         return nil
     }
 
-    private func apply(_ next: GameSnapshot) {
+    /// The Host sends a clue's thumbnail once per connection and omits the bytes on later snapshots of
+    /// the same clue (`hasImage` stays true). Keep the bytes by clue id so the image (and its zoom)
+    /// stays up; a different clue, no clue, or `hasImage == false` drops the cache.
+    private func restoringThumbnail(in next: GameSnapshot) -> GameSnapshot {
+        guard var clue = next.activeClue else { cachedThumbnail = nil; return next }
+        if let data = clue.imageThumbnailData {
+            cachedThumbnail = (clue.id, data)
+            return next
+        }
+        guard clue.hasImage, let cached = cachedThumbnail, cached.clueID == clue.id else {
+            if cachedThumbnail?.clueID != clue.id || !clue.hasImage { cachedThumbnail = nil }
+            return next
+        }
+        clue.imageThumbnailData = cached.data
+        var restored = next
+        restored.activeClue = clue
+        return restored
+    }
+
+    private func apply(_ received: GameSnapshot) {
+        let next = restoringThumbnail(in: received)
         snapshot = next
         let me = next.viewerID.flatMap { id in next.players.first { $0.id == id } }
 

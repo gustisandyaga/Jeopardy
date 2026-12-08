@@ -192,7 +192,7 @@ struct ProtocolRoundTripTests {
         let object = try jsonObject(prompt)
         #expect(Set(object.keys) == [
             "id", "categoryTitle", "pointValue", "question", "interactionMode",
-            "choices", "eliminatedChoiceIndices", "hasVideo", "hasAudio", "isDailyDouble",
+            "choices", "eliminatedChoiceIndices", "hasVideo", "hasAudio", "isDailyDouble", "hasImage",
         ])
         #expect(!object.keys.contains { $0.lowercased().contains("answer") })
         #expect(!object.keys.contains("correctChoiceIndex"))
@@ -267,6 +267,33 @@ struct ProtocolRoundTripTests {
         #expect(old.isDailyDouble == false && old == prompt)
     }
 
+    @Test("hasImage: round trips, defaults from the bytes for an older Host, and survives omitted bytes")
+    func promptHasImageFlag() throws {
+        // The Host strips the bytes from repeat snapshots but keeps hasImage true.
+        var stripped = CluePromptDTO(id: ann, categoryTitle: "C", pointValue: 200, question: "Q", interactionMode: .buzzer,
+                                     imageThumbnailData: nil, hasImage: true)
+        #expect(stripped.hasImage && stripped.imageThumbnailData == nil)
+        #expect(try roundTrip(stripped) == stripped)
+        #expect(try jsonObject(stripped)["hasImage"] as? Bool == true)
+        #expect(try jsonObject(stripped)["imageThumbnailData"] == nil)
+
+        // Not given: inferred from the bytes, so existing call sites keep meaning what they meant.
+        let withBytes = CluePromptDTO(id: ann, categoryTitle: "C", pointValue: 200, question: "Q", interactionMode: .buzzer,
+                                      imageThumbnailData: Data([1, 2, 3]))
+        #expect(withBytes.hasImage)
+        #expect(!CluePromptDTO(id: ann, categoryTitle: "C", pointValue: 200, question: "Q", interactionMode: .buzzer).hasImage)
+
+        // An older Host never wrote the key: bytes present -> true, absent -> false.
+        for (prompt, expected) in [(withBytes, true), (stripped, false)] {
+            var object = try jsonObject(prompt)
+            object.removeValue(forKey: "hasImage")
+            let old = try JSONDecoder().decode(CluePromptDTO.self, from: JSONSerialization.data(withJSONObject: object))
+            #expect(old.hasImage == expected)
+        }
+        stripped.hasImage = false
+        #expect(try roundTrip(stripped).hasImage == false)
+    }
+
     @Test("Two players may submit the identical Final Jeopardy answer")
     func identicalFinalAnswers() throws {
         var a = PlayerState(id: ann, name: "Ann")
@@ -274,5 +301,49 @@ struct ProtocolRoundTripTests {
         a.finalTextAnswer = "Ada Lovelace"
         b.finalTextAnswer = "Ada Lovelace"
         #expect(try roundTrip([a, b]) == [a, b])
+    }
+}
+
+
+// MARK: - Keepalive ownership
+
+@MainActor
+private final class BareHostTransport: HostTransport {
+    let events = AsyncStream<HostTransportEvent> { _ in }
+    func start(roomCode: String) async throws {}
+    func stop() {}
+    func send(_ message: ServerMessage, to connection: ClientConnectionID) async {}
+    func broadcast(_ message: ServerMessage) async {}
+    func disconnect(_ connection: ClientConnectionID) {}
+}
+
+@MainActor
+private final class BareClientTransport: ClientTransport {
+    let events = AsyncStream<ClientTransportEvent> { _ in }
+    func connect() async throws {}
+    func send(_ message: ClientMessage) async throws {}
+    func disconnect() {}
+}
+
+@MainActor
+private final class RelayLikeTransport: ClientTransport {
+    let events = AsyncStream<ClientTransportEvent> { _ in }
+    var keepaliveOwner: KeepaliveOwner { .transport }
+    func connect() async throws {}
+    func send(_ message: ClientMessage) async throws {}
+    func disconnect() {}
+}
+
+@Suite("Keepalive ownership")
+@MainActor
+struct KeepaliveOwnerTests {
+    @Test("A transport that says nothing leaves keepalive to the app; one can take it over")
+    func defaults() {
+        #expect(BareHostTransport().keepaliveOwner == .application)
+        #expect(BareClientTransport().keepaliveOwner == .application)
+        #expect(RelayLikeTransport().keepaliveOwner == .transport)
+        // Through the protocol existential, as the coordinator and the store see it.
+        let any: any ClientTransport = RelayLikeTransport()
+        #expect(any.keepaliveOwner == .transport)
     }
 }

@@ -177,8 +177,9 @@ func runAll() async {
         let json = String(decoding: try! JSONEncoder().encode(snap), as: UTF8.self)
         check(!json.contains("SECRET"), "welcome snapshot contains no answer text")
     } else { check(false, "join -> welcome") }
-    let annFirst = await ann.next { snapshotMessage($0) != nil }
-    check(annFirst != nil, "welcome is followed by a stateSnapshot")
+    // The welcome IS the first snapshot: nothing identical is sent right after it (step 5 prep).
+    let annFirst = await ann.next(timeout: 0.5) { snapshotMessage($0) != nil }
+    check(annFirst == nil, "welcome is NOT followed by a duplicate stateSnapshot")
     check(session.player(annID)?.isConnected == true && host.isPlayerConnected(annID), "Ann is seated and connected")
 
     let ben = TestClient(port: port)
@@ -279,5 +280,6 @@ func runAll() async {
 await runAll()
 await runClientChecks()
 await runScoringChecks()
+await runTransportChecks()
 print("\n\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

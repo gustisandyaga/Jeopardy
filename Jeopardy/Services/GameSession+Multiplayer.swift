@@ -130,7 +130,9 @@ extension GameSession {
             imageThumbnailData: isHidden ? nil : activeClueThumbnail,
             // The live clue is on the Host's screen already, so the phone may know it is a Daily Double
             // (the board tile, by contrast, stays unmarked until it has been played).
-            isDailyDouble: clue.isDailyDouble && !clue.isFinalJeopardy)
+            isDailyDouble: clue.isDailyDouble && !clue.isFinalJeopardy,
+            // True even when the coordinator later strips the bytes from a repeat snapshot.
+            hasImage: !isHidden && activeClueThumbnail != nil)
     }
 
     private func revealedAnswerDTO() -> RevealedAnswerDTO? {

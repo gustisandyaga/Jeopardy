@@ -128,6 +128,10 @@ final class PracticeHost: ClientTransport {
 
     // MARK: - ClientTransport
 
+    /// In memory: nothing can go quiet, so the store must not run its silence watchdog on it
+    /// (an idle Practice screen used to be dropped after 25 s).
+    var keepaliveOwner: KeepaliveOwner { .transport }
+
     func connect() async throws {
         guard !didConnect else { return }
         didConnect = true

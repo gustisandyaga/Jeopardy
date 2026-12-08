@@ -26,6 +26,16 @@
 //  Changes made in one main-actor turn are coalesced into one broadcast, and a
 //  snapshot identical to the last one a phone got is not resent.
 //
+//  Bandwidth: a clue image's thumbnail (~100 KB) is sent to a connection ONCE per clue. Later
+//  snapshots of the same clue carry `imageThumbnailData == nil` with `hasImage == true` ("keep what
+//  you have"); a new clue, a changed image or a new connection gets the bytes again. The `welcome`
+//  already carries the first snapshot, so the broadcast that follows a join skips that connection.
+//
+//  Keepalive: who pings is the transport's call (`HostTransport.keepaliveOwner`). For `.application`
+//  (the LAN transport) the coordinator sends `ping` and drops a silent connection; for `.transport`
+//  (a relay that auto-answers a text "ping" without waking the server) it sends nothing and applies no
+//  silence timeout, so keepalive costs no billable frames.
+//
 //  Known limitation (from step 2): a seat is reclaimed by `playerID`, which
 //  every player can see in snapshots, so someone who has the PIN could take
 //  another player's seat. There is no per-seat token yet.
@@ -58,8 +68,9 @@ final class MultiplayerHostCoordinator {
     // MARK: - Tuning
 
     static let maxFailedPINAttempts = 5
-    private static let heartbeatInterval: Duration = .seconds(10)
-    private static let silenceLimit: Duration = .seconds(35)
+    /// Only used when the transport leaves keepalive to the app (`.application`).
+    @ObservationIgnored private let heartbeatInterval: Duration
+    @ObservationIgnored private let silenceLimit: Duration
 
     // MARK: - Plumbing
 
@@ -76,6 +87,8 @@ final class MultiplayerHostCoordinator {
     @ObservationIgnored private var provisionalIDs: [ClientConnectionID: UUID] = [:]
     @ObservationIgnored private var failedPINAttempts: [ClientConnectionID: Int] = [:]
     @ObservationIgnored private var lastSent: [ClientConnectionID: GameSnapshot] = [:]
+    /// The thumbnail each connection has already been sent, and for which clue.
+    @ObservationIgnored private var sentThumbnail: [ClientConnectionID: (clueID: UUID, data: Data)] = [:]
     @ObservationIgnored private var lastHeard: [ClientConnectionID: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var pingNonce: Int64 = 0
     /// Each broadcast re-subscribes; only the newest subscription may trigger
@@ -84,10 +97,14 @@ final class MultiplayerHostCoordinator {
 
     init(
         session: GameSession,
-        makeTransport: @escaping TransportFactory = MultiplayerHostCoordinator.lanTransport
+        makeTransport: @escaping TransportFactory = MultiplayerHostCoordinator.lanTransport,
+        heartbeatInterval: Duration = .seconds(10),
+        silenceLimit: Duration = .seconds(35)
     ) {
         self.session = session
         self.makeTransport = makeTransport
+        self.heartbeatInterval = heartbeatInterval
+        self.silenceLimit = silenceLimit
     }
 
     static func lanTransport(onListenerFailed: @escaping @MainActor (String) -> Void) -> any HostTransport {
@@ -131,10 +148,14 @@ final class MultiplayerHostCoordinator {
         eventTask = Task { [weak self] in
             for await event in transport.events { self?.handle(event) }
         }
-        heartbeatTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: Self.heartbeatInterval)
-                self?.heartbeat()
+        // A transport that keeps its own link alive needs no app-level ping (see the file header).
+        if transport.keepaliveOwner == .application {
+            heartbeatTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    guard let interval = self?.heartbeatInterval else { return }
+                    try? await Task.sleep(for: interval)
+                    self?.heartbeat()
+                }
             }
         }
     }
@@ -149,6 +170,7 @@ final class MultiplayerHostCoordinator {
         provisionalIDs.removeAll()
         failedPINAttempts.removeAll()
         lastSent.removeAll()
+        sentThumbnail.removeAll()
         lastHeard.removeAll()
         markEveryoneOffline()
         isHosting = false
@@ -240,15 +262,22 @@ final class MultiplayerHostCoordinator {
         for (other, player) in connectionPlayers where player == seat && other != id {
             connectionPlayers[other] = nil
             lastSent[other] = nil
+            sentThumbnail[other] = nil
             transport?.disconnect(other)
         }
         connectionPlayers[id] = seat
         provisionalIDs[id] = nil
         failedPINAttempts[id] = nil
-        lastSent[id] = nil          // the snapshot that follows the welcome is sent unconditionally
         session.setPlayerConnected(seat, true)
 
-        replies.forEach { send($0, to: id) }
+        // The welcome IS this connection's first snapshot: build it after the seat is marked online
+        // (so it shows the player connected), record it as sent, and the broadcast below then only
+        // sends to the OTHER phones. A new connection always gets the thumbnail (nothing recorded yet).
+        let first = session.makeSnapshot(roomCode: roomCode, for: seat)
+        lastSent[id] = first
+        sentThumbnail[id] = nil
+        send(.welcome(playerID: seat, snapshot: outgoing(first, to: id)), to: id)
+        replies.dropFirst().forEach { send($0, to: id) }
         broadcastSnapshots()
     }
 
@@ -265,6 +294,7 @@ final class MultiplayerHostCoordinator {
         provisionalIDs[id] = nil
         failedPINAttempts[id] = nil
         lastSent[id] = nil
+        sentThumbnail[id] = nil
         lastHeard[id] = nil
         guard let player = connectionPlayers.removeValue(forKey: id) else { return }
         // Keep the seat. Offline only if no newer connection holds it.
@@ -277,7 +307,7 @@ final class MultiplayerHostCoordinator {
     private func heartbeat() {
         guard isHosting else { return }
         let now = ContinuousClock.now
-        for (connection, heard) in lastHeard where now - heard > Self.silenceLimit {
+        for (connection, heard) in lastHeard where now - heard > silenceLimit {
             transport?.disconnect(connection)
         }
         pingNonce += 1
@@ -320,8 +350,26 @@ final class MultiplayerHostCoordinator {
         }
         for (connection, _, snapshot) in snapshots where lastSent[connection] != snapshot {
             lastSent[connection] = snapshot
-            send(.stateSnapshot(snapshot), to: connection)
+            send(.stateSnapshot(outgoing(snapshot, to: connection)), to: connection)
         }
+    }
+
+    /// The snapshot as it goes on the wire: a thumbnail this connection already has, for the same clue
+    /// and the same bytes, is left out (`hasImage` still says it exists). Anything else (a different
+    /// clue, a changed image, a new connection) sends the bytes and records them.
+    private func outgoing(_ snapshot: GameSnapshot, to id: ClientConnectionID) -> GameSnapshot {
+        guard var clue = snapshot.activeClue, let data = clue.imageThumbnailData else {
+            sentThumbnail[id] = nil   // no image now: the next one is new again
+            return snapshot
+        }
+        if let sent = sentThumbnail[id], sent.clueID == clue.id, sent.data == data {
+            clue.imageThumbnailData = nil
+            var trimmed = snapshot
+            trimmed.activeClue = clue
+            return trimmed
+        }
+        sentThumbnail[id] = (clue.id, data)
+        return snapshot
     }
 
     /// `gameEnded` carries the roster; the session queues it unscrubbed, so

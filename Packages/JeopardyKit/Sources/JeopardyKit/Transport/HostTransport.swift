@@ -23,6 +23,19 @@ public struct ClientConnectionID: Hashable, Codable, Sendable, CustomStringConve
     public var description: String { rawValue.uuidString }
 }
 
+/// Who keeps a connection alive and notices when it is dead.
+public enum KeepaliveOwner: Sendable, Equatable {
+    /// The app does it: the Host sends `ServerMessage.ping` and drops a connection that has been
+    /// silent too long, a phone answers with `pong` and drops a Host that has gone quiet. Right for
+    /// a transport that has no liveness check of its own (the LAN WebSocket).
+    case application
+    /// The transport does it (WebSocket-level pings, or a relay that auto-answers "ping" with "pong"
+    /// without waking the server, e.g. a Durable Object's `setWebSocketAutoResponse`). The app sends
+    /// no ping frames and applies no silence timeout, so no billable frames are spent on keepalive.
+    /// The transport MUST then report a dead link itself (`clientDisconnected` / `disconnected`).
+    case transport
+}
+
 public enum HostTransportEvent: Sendable, Equatable {
     case clientConnected(ClientConnectionID)
     case clientDisconnected(ClientConnectionID)
@@ -46,4 +59,11 @@ public protocol HostTransport: AnyObject {
     func send(_ message: ServerMessage, to connection: ClientConnectionID) async
     func broadcast(_ message: ServerMessage) async
     func disconnect(_ connection: ClientConnectionID)
+
+    /// Defaults to `.application`. See `KeepaliveOwner`.
+    var keepaliveOwner: KeepaliveOwner { get }
+}
+
+extension HostTransport {
+    public var keepaliveOwner: KeepaliveOwner { .application }
 }

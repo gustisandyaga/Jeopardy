@@ -123,7 +123,9 @@ Jeopardy/
     MultiplayerHostCoordinator.swift — @Observable room: code, PIN, connection ->
                                  player map; validates join, routes messages to
                                  `GameSession`, broadcasts a scrubbed snapshot per
-                                 player on every session change
+                                 player on every session change. Sends a clue's
+                                 thumbnail once per connection; pings only when the
+                                 transport leaves keepalive to the app
     ClueThumbnailer.swift     — ImageIO downscale to a small JPEG for phones
     SessionSnapshotStore.swift — reads/writes active_session.json (debounced
                                  snapshot of the above)
