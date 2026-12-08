@@ -22,6 +22,8 @@ struct SessionSnapshot: Codable, Equatable {
     var eliminatedChoicesByClue: [String: [Int]]
     var fiftyFiftyUsedClues: [UUID]
     var players: [PlayerState]
+    /// Whose turn it is to pick. Optional: files written before it existed still decode.
+    var boardControllerPlayerID: UUID?
     /// Options a player crossed out with their own 50:50 (phone), as
     /// clue ID -> player ID -> indices. Optional so files written before this
     /// existed still decode (a non-optional key would discard the whole game).

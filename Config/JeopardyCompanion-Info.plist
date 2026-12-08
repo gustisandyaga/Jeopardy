@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Array-valued keys can't be set with INFOPLIST_KEY_* build settings, so
+	     this file is merged into the generated Info.plist. It lives outside the
+	     JeopardyCompanion/ folder so the synchronized group never copies it as a resource. -->
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_jeopardy-host._tcp</string>
+	</array>
+</dict>
+</plist>

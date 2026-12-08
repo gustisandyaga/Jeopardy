@@ -85,7 +85,10 @@ extension GameSession {
             players: players.map { scrubbed($0, viewer: playerID) },
             buzzerStateByPlayer: Dictionary(uniqueKeysWithValues: players.map { ($0.id, buzzerState(for: $0.id)) }),
             lockedInPlayerIDs: lockedInPlayerIDs(),
-            mySubmittedChoiceIndex: playerID.flatMap(submittedChoiceIndex(of:)))
+            mySubmittedChoiceIndex: playerID.flatMap(submittedChoiceIndex(of:)),
+            boardControllerPlayerID: boardControllerPlayerID,
+            dailyDoublePlayerID: dailyDoublePlayerID,
+            dailyDoubleWager: dailyDoubleWager)
     }
 
     private func boardDTO() -> [CategoryDTO] {
@@ -124,7 +127,10 @@ extension GameSession {
             // Screen". Only a compressed still of an image goes.
             hasVideo: !isHidden && clue.videoFileName != nil,
             hasAudio: !isHidden && clue.audioData != nil,
-            imageThumbnailData: isHidden ? nil : activeClueThumbnail)
+            imageThumbnailData: isHidden ? nil : activeClueThumbnail,
+            // The live clue is on the Host's screen already, so the phone may know it is a Daily Double
+            // (the board tile, by contrast, stays unmarked until it has been played).
+            isDailyDouble: clue.isDailyDouble && !clue.isFinalJeopardy)
     }
 
     private func revealedAnswerDTO() -> RevealedAnswerDTO? {
@@ -182,6 +188,8 @@ extension GameSession {
     @discardableResult
     func openBuzzers() -> Bool {
         guard let clue = activeClue, phase == .clueActive, interactionMode(for: clue) == .buzzer else { return false }
+        // A Daily Double is answered by the one player the Host assigns: no buzzer race.
+        guard !clue.isDailyDouble else { return false }
         if !buzzersOpen { pendingBroadcasts.append(.buzzersOpened(clueID: clue.id)) }
         buzzersOpen = true
         return true
@@ -192,17 +200,19 @@ extension GameSession {
         buzzersOpen = false
     }
 
-    /// The player on the floor answered wrong: they're locked out of this
-    /// clue and the next in line (if any) gets the floor. Scores are not
-    /// touched: the Host still adjusts them with the existing controls.
+    /// The player on the floor answered wrong: the clue's effective value comes off their score,
+    /// they're locked out of this clue, and the next in line (if any) gets the floor. The
+    /// Host's manual +/- stay available for overrides.
     func markBuzzedAnswerWrong() {
         guard let wrong = buzzedPlayerID else { return }
+        penalizeWrong(wrong)
         lockedOutPlayerIDs.insert(wrong)
         buzzedPlayerID = nil
         promoteNextBuzzer()
     }
 
     /// The player on the floor answered right: buzzing ends for this clue.
+    /// (No Host control calls this: Reveal Answer settles the clue, see GameSession+Scoring.)
     func markBuzzedAnswerCorrect() {
         buzzersOpen = false
         buzzedPlayerID = nil
@@ -213,10 +223,15 @@ extension GameSession {
     /// the line and every lock-out are cleared, and buzzers close until the
     /// Host opens them again. Multiple-choice picks are not touched.
     func resetBuzzers() {
+        refundAllPenalties()
         buzzersOpen = false
         buzzedPlayerID = nil
         buzzQueue.removeAll()
         lockedOutPlayerIDs.removeAll()
+        // A Daily Double keeps its player on the floor: resetting the buzz doesn't un-assign it.
+        if dailyDoublePlayerID != nil, let clue = activeClue, interactionMode(for: clue) == .buzzer {
+            buzzedPlayerID = dailyDoublePlayerID
+        }
     }
 
     /// Disqualifies a player from this clue (also the way to undo nothing: see `unlockPlayer`).
@@ -232,6 +247,7 @@ extension GameSession {
     /// Host undo for a mistaken lock-out.
     func unlockPlayer(_ id: UUID) {
         lockedOutPlayerIDs.remove(id)
+        refundPenalty(for: id)
     }
 
     private func promoteNextBuzzer() {
@@ -353,6 +369,9 @@ extension GameSession {
         guard phase == .clueActive, interactionMode(for: clue) == .buzzer else {
             return reject(.wrongPhase, "This clue doesn't use the buzzer.")
         }
+        guard !clue.isDailyDouble else {
+            return reject(.wrongPhase, "A Daily Double isn't played with the buzzer.")
+        }
         guard !lockedOutPlayerIDs.contains(playerID) else {
             return reject(.lockedOut, "You're locked out of this clue.")
         }
@@ -379,6 +398,14 @@ extension GameSession {
         }
         guard phase == .clueActive, interactionMode(for: clue) == .multipleChoice else {
             return reject(.wrongPhase, "This clue isn't taking choices right now.")
+        }
+        if clue.isDailyDouble {
+            guard dailyDoublePlayerID != nil else {
+                return reject(.wrongPhase, "Wait for the Host to set up the Daily Double.")
+            }
+            guard dailyDoublePlayerID == playerID else {
+                return reject(.wrongPhase, "Only the Daily Double player answers this one.")
+            }
         }
         guard clue.choiceOptions.indices.contains(index),
               !eliminatedIndices(for: clue, viewer: playerID).contains(index) else {

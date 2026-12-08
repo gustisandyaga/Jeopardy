@@ -32,8 +32,15 @@ struct PlayerView: View {
         Binding(get: { player.finalWager }, set: { session.submitFinalWager(playerID: player.id, wager: $0) })
     }
 
+    /// This player picks the next clue (the last one to answer correctly, or the Host's override).
+    private var hasBoardControl: Bool { session.boardControllerPlayerID == player.id }
+
     var body: some View {
         VStack(spacing: 12) {
+            // Always reserve the row so every card keeps the same height whether or not
+            // anyone has control (no layout jump when the first correct answer lands).
+            boardControlRow
+
             TextField("Name", text: nameBinding)
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.center)
@@ -63,7 +70,7 @@ struct PlayerView: View {
             }
         }
         .padding()
-        .frame(width: 180, height: isFinalJeopardyActive ? 190 : 150)
+        .frame(width: 180, height: isFinalJeopardyActive ? 212 : 172)
         .background(theme.playerCardFill)
         .cornerRadius(10)
         // Broadcast: a thin outline carries the card's edge against the dark
@@ -73,9 +80,33 @@ struct PlayerView: View {
                 RoundedRectangle(cornerRadius: 10).strokeBorder(edge, lineWidth: 1)
             }
         }
+        // Board control: a thick accent outline (Gestalt figure/ground: the one card that
+        // differs in more than text) on top of the "Your Pick" badge. Not colour alone.
+        .overlay {
+            if hasBoardControl {
+                RoundedRectangle(cornerRadius: 10).strokeBorder(theme.boardControlAccent, lineWidth: 3)
+            }
+        }
         .shadow(radius: 2)
         .barColorScheme(of: theme)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(hasBoardControl ? "\(player.name), picks the next clue" : player.name)
         .contextMenu {
+                // The automatic choice (last correct buzzer answer) can be wrong: let the Host fix it.
+                if hasBoardControl {
+                    Button {
+                        session.setBoardController(nil)
+                    } label: {
+                        Label("Clear Board Control", systemImage: "star.slash")
+                    }
+                } else {
+                    Button {
+                        session.setBoardController(player.id)
+                    } label: {
+                        Label("Give Board Control", systemImage: "star")
+                    }
+                }
+
                 Button {
                     isAdjustingScore = true
                 } label: {
@@ -130,6 +161,22 @@ struct PlayerView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             nameFocus = false
+        }
+    }
+
+    @ViewBuilder
+    private var boardControlRow: some View {
+        if hasBoardControl {
+            Label("Your Pick", systemImage: "star.fill")
+                .font(.caption.weight(.bold))
+                .foregroundColor(theme.barText)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .overlay(Capsule().strokeBorder(theme.boardControlAccent, lineWidth: 1.5))
+                // The star is decoration for the word; VoiceOver reads the card label above.
+                .accessibilityHidden(true)
+        } else {
+            Color.clear.frame(height: 20).accessibilityHidden(true)
         }
     }
 
@@ -267,7 +314,8 @@ struct BottomPlayerBar: View {
     private var players: [PlayerState] { session.players }
     private var activeClue: Clue? { session.activeClue }
     /// Value of the clue on screen; 0 when none (and for Final Jeopardy).
-    private var activeCluePoints: Int { activeClue?.points ?? 0 }
+    /// What the manual +/- buttons move: the Daily Double wager when one is set, else the clue value.
+    private var activeCluePoints: Int { session.dailyDoubleWager ?? activeClue?.points ?? 0 }
     private var isFinalJeopardyActive: Bool { activeClue?.isFinalJeopardy == true }
     
     var body: some View {
@@ -348,7 +396,7 @@ struct BottomPlayerBar: View {
                     .frame(minWidth: geometry.size.width)
                 }
             }
-            .frame(height: isFinalJeopardyActive ? 210 : 170)
+            .frame(height: isFinalJeopardyActive ? 232 : 192)
         }
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity)

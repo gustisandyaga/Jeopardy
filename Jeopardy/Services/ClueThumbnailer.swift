@@ -12,9 +12,10 @@ import Foundation
 import ImageIO
 
 enum ClueThumbnailer {
-    /// Longest edge in pixels. 480 is sharp on a phone at 2-3x for a clue image
-    /// and keeps the JPEG around tens of KB.
-    static let maxPixelSize = 480
+    /// Longest edge in pixels. 1024 lets the phone's pinch-to-zoom viewer show real detail on a
+    /// full-width image (it was 480, which just blurred when zoomed); it costs roughly 25 KB ->
+    /// 100 KB per snapshot that carries an image, sent to each phone when anything changes.
+    static let maxPixelSize = 1024
     static let jpegQuality = 0.6
 
     static func jpegThumbnail(from data: Data,

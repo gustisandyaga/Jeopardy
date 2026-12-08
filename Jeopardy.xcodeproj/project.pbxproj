@@ -8,11 +8,13 @@
 
 /* Begin PBXBuildFile section */
 		89A000012FB0000100AA0D03 /* JeopardyKit in Frameworks */ = {isa = PBXBuildFile; productRef = 89A000032FB0000100AA0D03 /* JeopardyKit */; };
+		89B000032FB0000100AA0D03 /* JeopardyKit in Frameworks */ = {isa = PBXBuildFile; productRef = 89B000042FB0000100AA0D03 /* JeopardyKit */; };
 		89F17CC9303802ED00BD2F41 /* reveal_ding.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 89F17CC8303802ED00BD2F41 /* reveal_ding.mp3 */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		896967112FA31F8500AA0D03 /* Jeopardy.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Jeopardy.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		89B000012FB0000100AA0D03 /* JeopardyCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = JeopardyCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		89F17CC8303802ED00BD2F41 /* reveal_ding.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = reveal_ding.mp3; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -20,6 +22,11 @@
 		896967132FA31F8500AA0D03 /* Jeopardy */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Jeopardy;
+			sourceTree = "<group>";
+		};
+		89B000022FB0000100AA0D03 /* JeopardyCompanion */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = JeopardyCompanion;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -33,6 +40,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		89B000052FB0000100AA0D03 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				89B000032FB0000100AA0D03 /* JeopardyKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -41,6 +56,7 @@
 			children = (
 				89F17CC7303800F100BD2F41 /* Audio */,
 				896967132FA31F8500AA0D03 /* Jeopardy */,
+				89B000022FB0000100AA0D03 /* JeopardyCompanion */,
 				896967122FA31F8500AA0D03 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -49,6 +65,7 @@
 			isa = PBXGroup;
 			children = (
 				896967112FA31F8500AA0D03 /* Jeopardy.app */,
+				89B000012FB0000100AA0D03 /* JeopardyCompanion.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -87,6 +104,29 @@
 			productReference = 896967112FA31F8500AA0D03 /* Jeopardy.app */;
 			productType = "com.apple.product-type.application";
 		};
+		89B000082FB0000100AA0D03 /* JeopardyCompanion */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 89B000092FB0000100AA0D03 /* Build configuration list for PBXNativeTarget "JeopardyCompanion" */;
+			buildPhases = (
+				89B000062FB0000100AA0D03 /* Sources */,
+				89B000052FB0000100AA0D03 /* Frameworks */,
+				89B000072FB0000100AA0D03 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				89B000022FB0000100AA0D03 /* JeopardyCompanion */,
+			);
+			name = JeopardyCompanion;
+			packageProductDependencies = (
+				89B000042FB0000100AA0D03 /* JeopardyKit */,
+			);
+			productName = JeopardyCompanion;
+			productReference = 89B000012FB0000100AA0D03 /* JeopardyCompanion.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -98,6 +138,9 @@
 				LastUpgradeCheck = 2700;
 				TargetAttributes = {
 					896967102FA31F8500AA0D03 = {
+						CreatedOnToolsVersion = 26.4.1;
+					};
+					89B000082FB0000100AA0D03 = {
 						CreatedOnToolsVersion = 26.4.1;
 					};
 				};
@@ -120,6 +163,7 @@
 			projectRoot = "";
 			targets = (
 				896967102FA31F8500AA0D03 /* Jeopardy */,
+				89B000082FB0000100AA0D03 /* JeopardyCompanion */,
 			);
 		};
 /* End PBXProject section */
@@ -133,10 +177,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		89B000072FB0000100AA0D03 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		8969670D2FA31F8500AA0D03 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		89B000062FB0000100AA0D03 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -378,6 +436,76 @@
 			};
 			name = Release;
 		};
+		89B0000A2FB0000100AA0D03 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = LUU8S2VAJR;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/JeopardyCompanion-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Jeopardy Companion";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Jeopardy Companion uses your local Wi-Fi network to find the Jeopardy game running on a nearby Mac and to send your buzzes and answers to it.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gspwardhana.JeopardyCompanion;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		89B0000B2FB0000100AA0D03 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = LUU8S2VAJR;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/JeopardyCompanion-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Jeopardy Companion";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Jeopardy Companion uses your local Wi-Fi network to find the Jeopardy game running on a nearby Mac and to send your buzzes and answers to it.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gspwardhana.JeopardyCompanion;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -399,6 +527,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		89B000092FB0000100AA0D03 /* Build configuration list for PBXNativeTarget "JeopardyCompanion" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				89B0000A2FB0000100AA0D03 /* Debug */,
+				89B0000B2FB0000100AA0D03 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -410,6 +547,10 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		89A000032FB0000100AA0D03 /* JeopardyKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = JeopardyKit;
+		};
+		89B000042FB0000100AA0D03 /* JeopardyKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = JeopardyKit;
 		};

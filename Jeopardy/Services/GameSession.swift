@@ -88,6 +88,20 @@ final class GameSession {
     var finalJeopardyStage: FinalJeopardyStage = .wagering
     var isGameEnded: Bool = false
 
+    // MARK: - Scoring, board control, Daily Double (see GameSession+Scoring.swift)
+
+    /// Whose turn it is to pick the next clue: whoever last answered a buzzer clue correctly
+    /// (or the Host's override). nil at the start of a game and after Reset Board / Reset Scores.
+    var boardControllerPlayerID: UUID?
+    /// Daily Double on screen: who the Host assigned and what they wagered. Per showing of the clue.
+    var dailyDoublePlayerID: UUID?
+    var dailyDoubleWager: Int?
+    /// What automatic scoring did on THIS showing, so it can be undone exactly.
+    var wrongPenalties: [UUID: Int] = [:]
+    var revealAwards: [UUID: Int] = [:]
+    @ObservationIgnored var floorBeforeReveal: (floor: UUID?, queue: [UUID])?
+    @ObservationIgnored var controllerBeforeReveal: UUID?
+
     /// JPEG preview of the active clue's image for phones (nil if none).
     /// Built once when the clue is selected/edited, not per snapshot.
     private(set) var activeClueThumbnail: Data?
@@ -161,6 +175,11 @@ final class GameSession {
         buzzQueue.removeAll()
         lockedOutPlayerIDs.removeAll()
         submittedChoicesByPlayer.removeAll()
+        dailyDoublePlayerID = nil
+        dailyDoubleWager = nil
+        wrongPenalties.removeAll()
+        revealAwards.removeAll()
+        floorBeforeReveal = nil
     }
 
     /// Rebuilds what is derived from the active clue's media (the phone
@@ -171,6 +190,8 @@ final class GameSession {
 
     func revealAnswer() {
         guard let activeClueID else { return }
+        // Points move once per reveal; Hide Answer takes them back (undoRevealScoring).
+        if !isAnswerRevealed, let clue = activeClue { applyRevealScoring(for: clue) }
         isAnswerRevealed = true
         openedClueIDs.insert(activeClueID)
         // The round is over: nobody holds the floor any more. Lock-outs stay
@@ -183,6 +204,7 @@ final class GameSession {
 
     /// "Hide Answer" — the clue stays opened (it was played).
     func hideAnswer() {
+        if isAnswerRevealed { undoRevealScoring() }
         isAnswerRevealed = false
     }
 
@@ -345,6 +367,10 @@ final class GameSession {
         if buzzedPlayerID == id { buzzedPlayerID = nil }
         lockedOutPlayerIDs.remove(id)
         submittedChoicesByPlayer[id] = nil
+        wrongPenalties[id] = nil
+        revealAwards[id] = nil
+        if boardControllerPlayerID == id { boardControllerPlayerID = nil }
+        if dailyDoublePlayerID == id { clearDailyDouble() }
         for clueID in personalEliminationsByClue.keys {
             personalEliminationsByClue[clueID]?[id] = nil
             if personalEliminationsByClue[clueID]?.isEmpty == true { personalEliminationsByClue[clueID] = nil }
@@ -377,6 +403,7 @@ final class GameSession {
             players[index].usedFiftyFifty = false
         }
         isGameEnded = false
+        boardControllerPlayerID = nil
         persist()
     }
 
@@ -435,6 +462,7 @@ final class GameSession {
         personalEliminationsByClue.removeAll()
         closeActiveClue()
         isGameEnded = false
+        boardControllerPlayerID = nil
         for index in players.indices {
             players[index].finalWager = nil
             players[index].finalTextAnswer = nil
@@ -468,6 +496,9 @@ final class GameSession {
             }
         }
         players = snapshot.players
+        boardControllerPlayerID = snapshot.boardControllerPlayerID.flatMap { id in
+            players.contains { $0.id == id } ? id : nil
+        }
     }
 
     /// The on-disk form (see SessionSnapshotStore). Not the wire form: that is
@@ -480,6 +511,7 @@ final class GameSession {
             },
             fiftyFiftyUsedClues: fiftyFiftyUsedClues.sorted { $0.uuidString < $1.uuidString },
             players: players,
+            boardControllerPlayerID: boardControllerPlayerID,
             personalEliminations: personalEliminationsByClue.isEmpty ? nil : personalEliminationsByClue.reduce(into: [:]) { result, clueEntry in
                 result[clueEntry.key.uuidString] = clueEntry.value.reduce(into: [:]) { inner, playerEntry in
                     inner[playerEntry.key.uuidString] = playerEntry.value.sorted()

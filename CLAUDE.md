@@ -1,8 +1,9 @@
-# CLAUDE.md — Jeopardy (macOS host app)
+# CLAUDE.md — Jeopardy (macOS host app + iOS companion)
 
 Solo SwiftUI + SwiftData project: a Jeopardy-style board game run by one Host
-on a Mac. Read `Jeopardy/PROJECT.md` for the architecture map and data-model
-rules; this file covers how to *work* here and, above all, the design rules.
+on a Mac, with an iPhone companion app (`JeopardyCompanion/`) that is each
+player's buzzer. Read `Jeopardy/PROJECT.md` for the architecture map and
+data-model rules; this file covers how to *work* here and, above all, the design rules.
 
 ## Build & verify
 
@@ -15,6 +16,11 @@ xcodebuild -project Jeopardy.xcodeproj -scheme Jeopardy \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
+- iOS companion (target `JeopardyCompanion`, iOS 17, Swift 6; Xcode has since written shared schemes
+  under `Jeopardy.xcodeproj/xcshareddata/`, the commands below work either way):
+  `xcodebuild -project Jeopardy.xcodeproj -scheme JeopardyCompanion -destination 'generic/platform=iOS Simulator' -derivedDataPath <scratchpad>/dd-ios CODE_SIGNING_ALLOWED=NO build`.
+  Building it rewrites the TRACKED `Jeopardy.xcodeproj/xcuserdata/…/xcschememanagement.plist`
+  (scheme order hints); `git checkout --` it, it is not part of the work.
 - Shared package: `swift test --package-path Packages/JeopardyKit` (Swift Testing).
   The app target links it as a local package, so `xcodebuild` builds it too.
   Wire-format or DTO changes need a test in `ProtocolRoundTripTests`.
@@ -29,9 +35,15 @@ xcodebuild -project Jeopardy.xcodeproj -scheme Jeopardy \
   transport + coordinator + `GameSession` over localhost WebSockets; exit 0 =
   all checks pass). The app has no test target, so it symlinks the app's source
   files; a NEW app file those depend on must be symlinked in too. Run it after
-  touching `LocalBonjourHostTransport`, `MultiplayerHostCoordinator` or
-  `GameSession+Multiplayer`.
-- macOS only. `NSColor`/`NSOpenPanel` are used unguarded on purpose.
+  touching `LocalBonjourHostTransport`, `MultiplayerHostCoordinator`, `GameSession+Multiplayer` or
+  `GameSession+Scoring` (also symlinked; `ScoringChecks.swift` covers auto-scoring, Daily Double and
+  board control on the real stack). It also compiles the phone's `LocalBonjourClientTransport`,
+  `LocalBonjourHostBrowser`, `PlayerSessionStore` and `PracticeHost` (symlinked from
+  `JeopardyCompanion/Services/`, so those four must stay UIKit-free) and drives them against the real
+  Host stack (`ClientChecks.swift`). Its Bonjour section is best-effort: on this Mac the browser
+  finds the service in roughly half the runs and the section prints `skip` otherwise; it is
+  never a failure.
+- The Host app (`Jeopardy/`) is macOS only: `NSColor`/`NSOpenPanel` are used unguarded on purpose. The phone app is a separate iOS target that links only JeopardyKit.
 - Don't commit unless asked. `project.pbxproj` often shows Xcode-upgrade noise
   (`LastUpgradeCheck`, `DEAD_CODE_STRIPPING`); leave it out of unrelated work.
 
@@ -226,6 +238,40 @@ Established facts and decisions (don't re-litigate without new evidence):
    roster and scores and clears everything tied to the old clues. Say so if you
    change it.
 
+## iOS companion conventions (`JeopardyCompanion/`)
+
+- **Layout:** `Services/` (transport, browser, `PlayerSessionStore`, `PracticeHost`), `Theme/`
+  (`CompanionColors` with the measured numbers in its header, `Haptics`, `Format`), `Views/`.
+  The target is a `PBXFileSystemSynchronizedRootGroup`: new files are picked up. The Info.plist
+  fragment (`NSBonjourServices`, an array, which `INFOPLIST_KEY_*` can't express) lives in
+  `Config/JeopardyCompanion-Info.plist`, OUTSIDE the folder so it is not copied as a resource.
+- **The store is the only thing that talks to a transport.** Views call `PlayerSessionStore`
+  intent methods; the snapshot is the source of truth (the only local guesses are
+  `optimisticChoice` and the early-tap cooldown). No UIKit in `Services/`: haptics and the
+  idle timer belong to views / the app.
+- **Buzzer states differ in five ways** (fill luminance, symbol, word, border, haptic), never
+  colour alone. A new state or colour goes through `BuzzerStyle` and gets its contrast measured.
+- **Daily Doubles are Host-controlled; the phone never wagers.** The Host assigns the player and the
+  wager (`GameSession.assignDailyDouble`, `DailyDoubleSetupView`), both travel in the snapshot
+  (`dailyDoublePlayerID`, `dailyDoubleWager`), and the phone derives `DailyDoubleRole`
+  (none / waitingForHost / you / other). `submitWager` stays Final-only. The phone reads "is a Daily
+  Double" from `CluePromptDTO.isDailyDouble`, NOT from the board tile: a tile is only marked once
+  played (after the reveal), so a live phone would never see it (the harness caught this).
+- **Auto-scoring (Host).** Wrong / Next deducts the effective value (`dailyDoubleWager ?? points`) from
+  the player on the floor and locks them out; Reveal awards the player on the floor and gives them
+  board control (`boardControllerPlayerID`), or nothing if nobody holds the floor; multiple choice is
+  +/- per pick and doesn't move control; Final is never auto-scored. Everything is a ledger in
+  `GameSession+Scoring.swift` so Hide Answer, Unlock, Reset Buzzers and re-assigning a Daily Double
+  undo it exactly. Manual +/- still works. Don't add a new way to change a score without a ledger entry.
+- **Dynamic colours must be `@Sendable`.** The target defaults to `@MainActor`, and UIKit resolves a
+  `UIColor { traits in … }` off the main thread; an unannotated closure traps with
+  `_dispatch_assert_queue_fail` (Swift 6). See `Color.adaptive` in `CompanionColors.swift`.
+- **The Host allows a personal 50:50 only before the player has picked.** `canUseFiftyFifty` encodes it.
+- **`ScreenScroll`** is a `ScrollView` unless `\.rendersStatically` is set; use it instead of a
+  bare `ScrollView` so the render harness below can see the content.
+- **Practice / Demo Mode** (`PracticeHost`) is a fake `ClientTransport` with scripted scenes, so
+  reviewers without a Mac can see every state. Never persists a seat.
+
 ## Verifying visuals without the screen
 
 The user has **declined Screen Recording and System Events (Apple Events)
@@ -238,10 +284,24 @@ needs no permissions and caught three bugs the contrast math missed: a drop
 shadow smearing text, a glow showing through a knocked-out "2" glyph, and
 `.disabled` greying every multiple-choice row after reveal.
 
+For the iPhone app: compile `JeopardyCompanion/**/*.swift` (minus the `@main` file) plus a render
+`main.swift` with `xcrun swiftc -sdk iphonesimulator -target arm64-apple-ios17.0-simulator
+-swift-version 6 -default-isolation MainActor`, link `JeopardyKit.o` from the iOS derived-data
+build, boot a simulator headlessly (`xcrun simctl boot`) and run it with `xcrun simctl spawn
+<udid> <binary> <outdir>`. Set `\.rendersStatically` (see `ScreenScroll`). Menus, text fields and
+buttons render as yellow placeholders, as on the Mac.
+
 Caveats: `ImageRenderer` won't draw ScrollView/NavigationStack/popovers
 reliably, so compose the pieces by hand. Running the unsigned build also uses
 an unsandboxed store at `~/Library/Application Support/default.store`, not the
 real container; back it up before launching and restore after.
+
+## Companion app: not verified yet (2026-12-08)
+
+The iPhone app was built (both schemes, 0 warnings), driven end to end against the real Host stack
+over WebSockets (harness), and rendered headlessly in light and dark. It has NOT been run as an app,
+tapped, heard (haptics), read with VoiceOver, put through the Local Network prompt, or used on a real
+Wi-Fi with a real Mac. Say so until someone has.
 
 ## Update log (`Doc/`)
 

@@ -149,6 +149,18 @@ enum BoardTheme: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Outline + star on the card of the player who has board control ("Your Pick").
+    /// Non-text boundary (WCAG 1.4.11, >= 3:1), measured against the card it sits on:
+    /// Parchment gold #7A5A00 on #FFFFFF 6.4 / on #ECECEC 5.4, dark #FFD60A on #2B2B2B 10.0;
+    /// Broadcast saffron #E8B923 on #14283F 8.1 (on the bar #0A1A2E 9.5). The words in the
+    /// badge stay primary text (13-16.8:1), so the state never rides on this colour alone.
+    var boardControlAccent: Color {
+        switch self {
+        case .parchment: return .jeopardyGold
+        case .broadcast: return .jeopardyAccent
+        }
+    }
+
     /// nil = follow the system.
     var barColorScheme: ColorScheme? {
         switch self {

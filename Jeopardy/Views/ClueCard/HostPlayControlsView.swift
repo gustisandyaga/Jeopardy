@@ -6,7 +6,9 @@
 //  Reveal Answer. What it shows depends on how the clue is played:
 //
 //   - Buzzer clue:        open/close buzzers, who is on the floor, who is next,
-//                         Wrong / Next, Reset Buzzers.
+//                         Wrong / Next (deducts the clue value), Reset Buzzers.
+//   - Daily Double:       a setup strip first (player + wager, `DailyDoubleSetupView`); the
+//                         assigned player holds the floor, so there is no Open Buzzers.
 //   - Multiple choice:    "X / Y Locked In" while hidden; each player's pick
 //                         once the answer is revealed.
 //   - Final Jeopardy:     wagers-in / answers-in count and the button that moves
@@ -51,9 +53,13 @@ struct HostPlayControlsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if clue.isDailyDouble && !clue.isFinalJeopardy {
+                DailyDoubleSetupView(clue: clue, theme: theme)
+                Divider()
+            }
             switch session.interactionMode(for: clue) {
             case .buzzer:
-                if !session.isAnswerRevealed { BuzzerControls(theme: theme, name: name(of:)) }
+                if !session.isAnswerRevealed { BuzzerControls(theme: theme, name: name(of:), isDailyDouble: clue.isDailyDouble) }
             case .multipleChoice:
                 MultipleChoiceStatus(clue: clue, theme: theme, connectedPlayers: connectedPlayers)
             case .finalJeopardyWager, .finalJeopardyAnswer:
@@ -80,11 +86,17 @@ struct HostPlayControlsView: View {
 private struct BuzzerControls: View {
     let theme: BoardTheme
     let name: (UUID) -> String
+    let isDailyDouble: Bool
     @Environment(GameSession.self) private var session
 
     private var onFloor: UUID? { session.buzzedPlayerID }
 
     private var statusText: String {
+        if isDailyDouble {
+            // The Host decides who answers; nobody races for it.
+            if let onFloor { return "\(name(onFloor)) is answering for $\(session.effectiveClueValue)" }
+            return session.dailyDoublePlayerID == nil ? "Assign a player above to start" : "Daily Double answered"
+        }
         if let onFloor {
             let waiting = session.buzzQueue.count
             return "\(name(onFloor)) buzzed in" + (waiting > 0 ? " · \(waiting) waiting" : "")
@@ -94,18 +106,22 @@ private struct BuzzerControls: View {
 
     private var statusSymbol: String {
         if onFloor != nil { return "hand.raised.fill" }
+        if isDailyDouble { return "person.crop.circle.badge.questionmark" }
         return session.buzzersOpen ? "bell.fill" : "bell.slash"
     }
 
     /// Nothing to reset: buzzers closed, nobody on the floor, no line, no lock-outs.
     private var hasNothingToReset: Bool {
-        !session.buzzersOpen && session.buzzedPlayerID == nil
+        if isDailyDouble { return session.lockedOutPlayerIDs.isEmpty && session.wrongPenalties.isEmpty }
+        return !session.buzzersOpen && session.buzzedPlayerID == nil
             && session.buzzQueue.isEmpty && session.lockedOutPlayerIDs.isEmpty
     }
 
     @ViewBuilder
     private var buttons: some View {
-        if session.buzzersOpen {
+        if isDailyDouble {
+            EmptyView()   // no Open/Close: the assigned player already has the floor
+        } else if session.buzzersOpen {
             Button {
                 session.closeBuzzers()
             } label: {
@@ -129,7 +145,7 @@ private struct BuzzerControls: View {
             Label("Wrong / Next", systemImage: "xmark.circle")
         }
         .disabled(onFloor == nil)
-        .help("Lock the player on the floor out of this clue and give the floor to the next in line. Scores aren't changed.")
+        .help("Mark the answer wrong: take $\(session.effectiveClueValue) off the player on the floor, lock them out of this clue and give the floor to the next in line.")
 
         Button {
             session.resetBuzzers()

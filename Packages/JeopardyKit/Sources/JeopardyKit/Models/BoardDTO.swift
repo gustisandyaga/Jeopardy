@@ -77,6 +77,10 @@ public struct CluePromptDTO: Codable, Equatable, Sendable, Identifiable {
     public var hasAudio: Bool
     /// Downscaled JPEG of the clue image, if it has one.
     public var imageThumbnailData: Data?
+    /// This clue is a Daily Double. A tile only says so once it is opened (after the reveal), which is
+    /// too late for the phone: it must know while the clue is live to show who answers. Additive:
+    /// an older Host omits it and it reads as false.
+    public var isDailyDouble: Bool
 
     public init(
         id: UUID,
@@ -88,7 +92,8 @@ public struct CluePromptDTO: Codable, Equatable, Sendable, Identifiable {
         eliminatedChoiceIndices: [Int] = [],
         hasVideo: Bool = false,
         hasAudio: Bool = false,
-        imageThumbnailData: Data? = nil
+        imageThumbnailData: Data? = nil,
+        isDailyDouble: Bool = false
     ) {
         self.id = id
         self.categoryTitle = categoryTitle
@@ -100,6 +105,27 @@ public struct CluePromptDTO: Codable, Equatable, Sendable, Identifiable {
         self.hasVideo = hasVideo
         self.hasAudio = hasAudio
         self.imageThumbnailData = imageThumbnailData
+        self.isDailyDouble = isDailyDouble
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, categoryTitle, pointValue, question, interactionMode, choices, eliminatedChoiceIndices
+        case hasVideo, hasAudio, imageThumbnailData, isDailyDouble
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        categoryTitle = try c.decode(String.self, forKey: .categoryTitle)
+        pointValue = try c.decode(Int.self, forKey: .pointValue)
+        question = try c.decode(String.self, forKey: .question)
+        interactionMode = try c.decode(ClueInteractionMode.self, forKey: .interactionMode)
+        choices = try c.decode([String].self, forKey: .choices)
+        eliminatedChoiceIndices = try c.decode([Int].self, forKey: .eliminatedChoiceIndices)
+        hasVideo = try c.decode(Bool.self, forKey: .hasVideo)
+        hasAudio = try c.decode(Bool.self, forKey: .hasAudio)
+        imageThumbnailData = try c.decodeIfPresent(Data.self, forKey: .imageThumbnailData)
+        isDailyDouble = try c.decodeIfPresent(Bool.self, forKey: .isDailyDouble) ?? false
     }
 }
 

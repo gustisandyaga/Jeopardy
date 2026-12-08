@@ -42,7 +42,10 @@ private func sampleSnapshot() -> GameSnapshot {
             ann: .active, ben: .queued(position: 1), UUID(): .open, UUID(): .disabled, UUID(): .lockedOut,
         ],
         lockedInPlayerIDs: [ann, ben],
-        mySubmittedChoiceIndex: 2)
+        mySubmittedChoiceIndex: 2,
+        boardControllerPlayerID: ben,
+        dailyDoublePlayerID: ann,
+        dailyDoubleWager: 500)
 }
 
 private func roundTrip<T: Codable & Equatable>(_ value: T) throws -> T {
@@ -189,7 +192,7 @@ struct ProtocolRoundTripTests {
         let object = try jsonObject(prompt)
         #expect(Set(object.keys) == [
             "id", "categoryTitle", "pointValue", "question", "interactionMode",
-            "choices", "eliminatedChoiceIndices", "hasVideo", "hasAudio",
+            "choices", "eliminatedChoiceIndices", "hasVideo", "hasAudio", "isDailyDouble",
         ])
         #expect(!object.keys.contains { $0.lowercased().contains("answer") })
         #expect(!object.keys.contains("correctChoiceIndex"))
@@ -224,6 +227,44 @@ struct ProtocolRoundTripTests {
         #expect(player.usedFiftyFifty)
         #expect(player.finalWager == 100)
         #expect(player.finalSelectedChoiceIndex == nil)
+    }
+
+    @Test("Board control and the Daily Double assignment round-trip as plain fields")
+    func boardControlAndDailyDouble() throws {
+        let snapshot = sampleSnapshot()
+        #expect(try roundTrip(snapshot) == snapshot)
+        let object = try jsonObject(snapshot)
+        #expect(object["boardControllerPlayerID"] as? String == ben.uuidString)
+        #expect(object["dailyDoublePlayerID"] as? String == ann.uuidString)
+        #expect(object["dailyDoubleWager"] as? Int == 500)
+    }
+
+    @Test("The new snapshot fields are omitted when nil, and a snapshot without them still decodes")
+    func newSnapshotFieldsAreAdditive() throws {
+        var snapshot = sampleSnapshot()
+        snapshot.boardControllerPlayerID = nil
+        snapshot.dailyDoublePlayerID = nil
+        snapshot.dailyDoubleWager = nil
+        let object = try jsonObject(snapshot)
+        #expect(object["boardControllerPlayerID"] == nil)
+        #expect(object["dailyDoublePlayerID"] == nil)
+        #expect(object["dailyDoubleWager"] == nil)
+        // Bytes from before the fields existed are exactly this.
+        let decoded = try JSONDecoder().decode(GameSnapshot.self, from: JSONEncoder().encode(snapshot))
+        #expect(decoded.boardControllerPlayerID == nil && decoded.dailyDoubleWager == nil)
+        #expect(decoded == snapshot)
+    }
+
+    @Test("A clue prompt carries isDailyDouble, and one from an older Host (no key) reads as false")
+    func promptDailyDoubleFlag() throws {
+        var prompt = CluePromptDTO(id: ann, categoryTitle: "History", pointValue: 400, question: "Q?", interactionMode: .buzzer, isDailyDouble: true)
+        #expect(try roundTrip(prompt) == prompt)
+        #expect(try jsonObject(prompt)["isDailyDouble"] as? Bool == true)
+        prompt.isDailyDouble = false
+        var object = try jsonObject(prompt)
+        object.removeValue(forKey: "isDailyDouble")
+        let old = try JSONDecoder().decode(CluePromptDTO.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(old.isDailyDouble == false && old == prompt)
     }
 
     @Test("Two players may submit the identical Final Jeopardy answer")

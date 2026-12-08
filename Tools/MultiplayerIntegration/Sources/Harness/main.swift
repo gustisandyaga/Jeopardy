@@ -14,6 +14,7 @@ import JeopardyKit
 
 // MARK: - Tiny assertion helper
 
+setvbuf(stdout, nil, _IOLBF, 0)   // keep earlier lines visible if a later check crashes
 var failures = 0
 var passes = 0
 func check(_ condition: Bool, _ label: String) {
@@ -217,7 +218,7 @@ func runAll() async {
     ann.close()
     try? await Task.sleep(for: .milliseconds(300))
     check(session.player(annID)?.isConnected == false, "unexpected disconnect marks Ann offline")
-    check(session.player(annID)?.score == 200, "her score is kept")
+    check(session.player(annID)?.score == 0, "her score is kept (+$200, then the wrong answer auto-deducted the $200 clue)")
     check(await ben.next(where: { snapshotMessage($0)?.players.first { $0.id == annID }?.isConnected == false }) != nil, "Ben sees Ann go offline")
 
     let ann2 = TestClient(port: port)
@@ -225,7 +226,7 @@ func runAll() async {
     ann2.send(.join(roomCode: code, name: "Ann", playerID: annID, pin: pin))
     if case .welcome(let id, let snap)? = await ann2.next(where: { if case .welcome = $0 { return true }; return false }) {
         check(id == annID, "reconnecting with her playerID reclaims the same seat")
-        check(snap.players.first { $0.id == annID }?.score == 200, "score survived the reconnect")
+        check(snap.players.first { $0.id == annID }?.score == 0, "score survived the reconnect")
         check(snap.buzzerStateByPlayer[annID] == .lockedOut, "lock-out survived the reconnect")
     } else { check(false, "reconnect -> welcome") }
     check(session.players.count == 3 && session.player(annID)?.isConnected == true, "no duplicate player; Ann is online again")
@@ -276,5 +277,7 @@ func runAll() async {
 }
 
 await runAll()
+await runClientChecks()
+await runScoringChecks()
 print("\n\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

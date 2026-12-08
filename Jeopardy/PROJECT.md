@@ -2,7 +2,13 @@
 
 Read this first if you're picking this project back up (human or Claude).
 
-**Latest change (2026-12-08):** Host multiplayer (step 3). The Host can switch on a
+**Latest change (2026-12-08, later):** the iPhone companion app (step 4), target
+`JeopardyCompanion` in the same Xcode project: finds the Mac over Bonjour, joins with the
+PIN, and is each player's buzzer / choice picker / wager and Final Jeopardy entry. Has a
+Practice / Demo Mode. Built, harness-tested and rendered, **not yet run on a device or in
+the simulator UI**. See `Doc/2026-12-08-update.md`, "Later update: iOS companion".
+
+**Before that (2026-12-08):** Host multiplayer (step 3). The Host can switch on a
 LAN room (Bonjour `_jeopardy-host._tcp`, WebSocket frames, room code + 4-digit PIN);
 `MultiplayerHostCoordinator` routes phone messages into `GameSession` and
 rebroadcasts per-player snapshots automatically; toolbar pill + popover, buzzer /
@@ -32,10 +38,10 @@ run by a single "Host" on a Mac. The Host builds/loads a board of categories
 and clues, players buzz in verbally/off-app, and the Host manually reveals
 answers and adjusts scores.
 
-**Scope boundary:** this repo is the macOS host app plus `Packages/JeopardyKit`,
-the contract the host and a future iOS player app share. The Host's LAN
-transport is built (§2); the iOS app and a WebSocket relay are **not started**
-— see §7 Backlog.
+**Scope boundary:** this repo is the macOS host app, the iOS companion app
+(`JeopardyCompanion/`, §2) and `Packages/JeopardyKit`, the contract they share. The
+LAN transport (Host and phone side) is built; a WebSocket relay for online play is
+**not started** — see §7 Backlog.
 
 Xcode project uses a `PBXFileSystemSynchronizedRootGroup`: any file dropped
 into `Jeopardy/Jeopardy/` is auto-picked-up by Xcode. You never need to
@@ -55,6 +61,31 @@ Packages/JeopardyKit/        — pure Swift, Foundation only, macOS 14 / iOS 17,
                                 ServerMessage (flat JSON with a `type` field)
     Transport/                — HostTransport, ClientTransport protocols
   Tests/JeopardyKitTests/     — round trips + "no answer on the wire" checks
+
+JeopardyCompanion/           — the iPhone app (iOS 17, Swift 6, iPhone only), links JeopardyKit
+  JeopardyCompanionApp.swift in Views/ — @main; keeps the screen awake while in a room
+  Services/
+    LocalBonjourClientTransport.swift — `ClientTransport` over NWConnection + WebSocket
+                                 (TCP_NODELAY, same `WireCodec` framing as the Host); takes a
+                                 Bonjour service endpoint or a ws:// URL (tests). One instance =
+                                 one connection
+    LocalBonjourHostBrowser.swift — NWBrowser for `_jeopardy-host._tcp`: live `[DiscoveredHost]`
+                                 (name, roomCode + protocolVersion from the TXT record) and a
+                                 `problem` string when Local Network access is off
+    PlayerSessionStore.swift  — @Observable: hosts, connection state, latest snapshot, saved
+                                 playerID/name (seat reclaim), intent methods (buzz, choice,
+                                 50:50, wager, Final answer), reconnect with backoff, silence
+                                 watchdog, early-tap cooldown, score delta. No UIKit
+    PracticeHost.swift        — Practice / Demo Mode: a fake `ClientTransport` with scripted
+                                 scenes (all 5 buzzer states, choices + 50:50, the three Daily Double
+                                 roles, board control, Final Jeopardy, reveal, podium)
+  Theme/                      — CompanionColors (palette + `BuzzerStyle`, measured contrast),
+                                 Haptics, Format
+  Views/                      — JoinView, RoomView (header, screen choice), ScoreboardView,
+                                 BuzzerView + BuzzerButton, ChoiceView, WagerView,
+                                 FinalAnswerView, RevealView, SummaryView, LeaderboardView,
+                                 ClueHeaderView, ScreenScroll
+Config/JeopardyCompanion-Info.plist — NSBonjourServices (array key; merged into the generated plist)
 
 Jeopardy/
   JeopardyApp.swift          — @main, registers SwiftData models
@@ -80,6 +111,8 @@ Jeopardy/
     GameSession.swift         — @Observable single source of truth for the game
                                  being played: opened clues, crossed-out options,
                                  50:50, players, scores, wagers + intent methods
+    GameSession+Scoring.swift — automatic scoring (Wrong deducts, Reveal awards, ledgers for
+                                 exact undo), Daily Double assignment + wager bounds, board control
     GameSession+Multiplayer.swift — the Host side of the wire protocol:
                                  `makeSnapshot(roomCode:for:)` (per-player view,
                                  secrets stripped), `handleClientMessage`, buzzer
@@ -205,13 +238,21 @@ Only the non-obvious rules that would cause a bug if violated:
   `correctChoiceIndex` before reveal, raw video/audio (flags + a JPEG thumbnail
   instead), another player's multiple-choice pick, 50:50 eliminations, Final
   wager/answer/pick (visible only once the Host resolves that player), the Final
-  question during the wager step, and Daily Double marks on unopened tiles. The
+  question during the wager step, and Daily Double marks on unopened tiles (the LIVE
+  clue's own `isDailyDouble` is sent, since it is on the Host's screen already). The
   DTO types have no field for these, so a projection bug can't leak them.
 - **Buzzer** (`buzzersOpen`, `buzzedPlayerID`, `buzzQueue`, `lockedOutPlayerIDs`),
   all per showing of one clue (cleared on select/close). First buzz holds the
   floor; later buzzes queue in order and `PlayerBuzzerState` is derived from
   these, never stored. `markBuzzedAnswerWrong()` locks the player out and
-  promotes the next; it does not change scores (the Host still does that).
+  promotes the next, and deducts the clue's effective value (`dailyDoubleWager ?? points`);
+  Reveal awards the player on the floor and gives them board control. See
+  `GameSession+Scoring.swift` for the rules and the undo ledgers.
+- **Daily Double** is assigned by the Host (`DailyDoubleSetupView` in the clue's controls card): a
+  player plus a wager of $5…max(score, highest board value). No buzzer race; other phones are locked
+  and told who answers for how much. **Board control** (`boardControllerPlayerID`, nil at the start and
+  after Reset Board, persisted) is the last player to answer a buzzer clue correctly; the Host's
+  player card shows "Your Pick" and the Host can override it from the card's context menu.
 - **Per-player 50:50 is separate from the Host's shared one.**
   `personalEliminationsByClue[clue][player]` is what a phone's `useGimmick`
   writes; `eliminatedChoicesByClue` / `fiftyFiftyUsedClues` remain the Host's
@@ -300,6 +341,17 @@ the items below have been exercised in a running app or checked visually:
   buttons, ⌘B, Final button, confirmation on Stop). `ImageRenderer` draws buttons
   as placeholders, so the buttons themselves were never seen.
 
+- **The iPhone app was never run as an app.** Both targets build with no warnings; the phone's
+  transport and store were exercised against the real Host stack by `Tools/MultiplayerIntegration`
+  (join, buzz, choice, 50:50, wager, Final answer, drop and reclaim, Practice), and every screen was
+  rendered headlessly in light and dark (menus, text fields and buttons draw as placeholders).
+  Not seen or tried: the Local Network prompt and a denied prompt, discovery on a real Wi-Fi, the
+  touch-down buzz and its early-tap cooldown by hand, haptics, VoiceOver, Reduce Motion, Dynamic
+  Type at large sizes, the keyboard over the wager/answer fields, rotating mid-clue, iPad.
+- **Bonjour discovery from the harness is intermittent** (the phone's browser finds the Host in
+  about half the runs from a CLI process on the dev Mac; when it does, the service-endpoint
+  WebSocket join works). Cause unknown.
+
 ## 6. Known limitations
 
 - Column order is `displayOrder` with no reorder UI yet; new categories append.
@@ -322,17 +374,19 @@ the items below have been exercised in a running app or checked visually:
 - Announcement screens now use opaque palette-based backgrounds and measured
   icon colors, but have not been checked visually in a running app.
 
-## 7. Backlog (iOS companion — not started)
+## 7. Backlog (iOS companion — built, unverified on a device)
 
 Done (2026-12-07/08): the shared protocol package, the host-side game logic, the
 Bonjour/WebSocket host transport, the coordinator, the sandbox network
 entitlements, and Host UI for the buzzer, multiple choice and the Final stage
-(see §2, §3). Still to do: the iOS app; a WebSocket relay transport for online
+(see §2, §3). Still to do: a WebSocket relay transport for online
 play; a `gameEnded` Host control (nothing calls `endGame` yet); a per-seat
 reconnect token (a seat is reclaimed by `playerID`, which every player can see,
 so anyone with the PIN can take another player's seat); a global PIN-guess
 limiter (the limit is per connection, so a client can reconnect for 5 more tries).
 
+- Done (2026-12-08): the iOS companion (§2), Host-controlled Daily Doubles, auto-scoring, board
+  control, pinch-to-zoom for clue images. Still open there: a phone-side 50:50 for multiple-choice Final Jeopardy (the Host supports it), a
+  per-seat reconnect token, running it on a device.
 - Player team-ups (grouping multiple companion devices into one score).
-- Text-based answer submission from companion devices (Final Jeopardy supports it
-  on the wire already).
+- (Text-based Final Jeopardy answers: done in the companion, `FinalAnswerView`.)

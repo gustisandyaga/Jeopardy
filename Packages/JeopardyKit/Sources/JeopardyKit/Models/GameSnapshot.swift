@@ -91,6 +91,14 @@ public struct GameSnapshot: Codable, Equatable, Sendable {
     /// The viewer's own multiple-choice pick for the open clue, so a phone
     /// that reconnects still shows what it chose.
     public var mySubmittedChoiceIndex: Int?
+    /// Whose turn it is to pick the next clue: whoever most recently answered one
+    /// correctly. nil at the start of a game. Public (everyone sees it on the Host's screen).
+    public var boardControllerPlayerID: UUID?
+    /// Daily Double on screen: the player the Host assigned to answer it, and the wager they
+    /// made (both set together by the Host; nil otherwise). The wager is spoken aloud in the
+    /// real game, so it is not secret.
+    public var dailyDoublePlayerID: UUID?
+    public var dailyDoubleWager: Int?
 
     public init(
         roomCode: String,
@@ -102,7 +110,10 @@ public struct GameSnapshot: Codable, Equatable, Sendable {
         players: [PlayerState] = [],
         buzzerStateByPlayer: [UUID: PlayerBuzzerState] = [:],
         lockedInPlayerIDs: Set<UUID> = [],
-        mySubmittedChoiceIndex: Int? = nil
+        mySubmittedChoiceIndex: Int? = nil,
+        boardControllerPlayerID: UUID? = nil,
+        dailyDoublePlayerID: UUID? = nil,
+        dailyDoubleWager: Int? = nil
     ) {
         self.roomCode = roomCode
         self.phase = phase
@@ -114,11 +125,15 @@ public struct GameSnapshot: Codable, Equatable, Sendable {
         self.buzzerStateByPlayer = buzzerStateByPlayer
         self.lockedInPlayerIDs = lockedInPlayerIDs
         self.mySubmittedChoiceIndex = mySubmittedChoiceIndex
+        self.boardControllerPlayerID = boardControllerPlayerID
+        self.dailyDoublePlayerID = dailyDoublePlayerID
+        self.dailyDoubleWager = dailyDoubleWager
     }
 
     private enum CodingKeys: String, CodingKey {
         case roomCode, phase, viewerID, categories, activeClue, revealedAnswer, players
         case buzzerStateByPlayer, lockedInPlayerIDs, mySubmittedChoiceIndex
+        case boardControllerPlayerID, dailyDoublePlayerID, dailyDoubleWager
     }
 
     public init(from decoder: Decoder) throws {
@@ -133,6 +148,10 @@ public struct GameSnapshot: Codable, Equatable, Sendable {
         buzzerStateByPlayer = try c.decodeUUIDKeyed(PlayerBuzzerState.self, forKey: .buzzerStateByPlayer)
         lockedInPlayerIDs = Set(try c.decode([UUID].self, forKey: .lockedInPlayerIDs))
         mySubmittedChoiceIndex = try c.decodeIfPresent(Int.self, forKey: .mySubmittedChoiceIndex)
+        // Additive (protocol version stays 1): a Host that predates them just omits the keys.
+        boardControllerPlayerID = try c.decodeIfPresent(UUID.self, forKey: .boardControllerPlayerID)
+        dailyDoublePlayerID = try c.decodeIfPresent(UUID.self, forKey: .dailyDoublePlayerID)
+        dailyDoubleWager = try c.decodeIfPresent(Int.self, forKey: .dailyDoubleWager)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -148,5 +167,8 @@ public struct GameSnapshot: Codable, Equatable, Sendable {
         // Sorted so two identical snapshots produce identical bytes.
         try c.encode(lockedInPlayerIDs.sorted { $0.uuidString < $1.uuidString }, forKey: .lockedInPlayerIDs)
         try c.encodeIfPresent(mySubmittedChoiceIndex, forKey: .mySubmittedChoiceIndex)
+        try c.encodeIfPresent(boardControllerPlayerID, forKey: .boardControllerPlayerID)
+        try c.encodeIfPresent(dailyDoublePlayerID, forKey: .dailyDoublePlayerID)
+        try c.encodeIfPresent(dailyDoubleWager, forKey: .dailyDoubleWager)
     }
 }
