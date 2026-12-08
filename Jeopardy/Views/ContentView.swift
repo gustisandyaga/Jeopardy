@@ -4,7 +4,10 @@ import SwiftData
 struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
-    @State private var session = GameSession(snapshotStore: SessionSnapshotStore())
+    @State private var session: GameSession
+    /// The multiplayer room. Created with the session (it drives that session)
+    /// but idle until the Host switches hosting on.
+    @State private var host: MultiplayerHostCoordinator
     /// onAppear can fire again (window reopened); restoring twice would roll
     /// live state back to an older snapshot.
     @State private var didRestoreSession = false
@@ -29,6 +32,12 @@ struct ContentView: View {
         BoardGridDensity(rawValue: gridDensityRaw) ?? .comfortable
     }
 
+    init() {
+        let session = GameSession(snapshotStore: SessionSnapshotStore())
+        _session = State(initialValue: session)
+        _host = State(initialValue: MultiplayerHostCoordinator(session: session))
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             NavigationStack {
@@ -42,6 +51,9 @@ struct ContentView: View {
                 }
                 .navigationTitle("Jeopardy Board")
                 .toolbar {
+                    ToolbarItem(placement: .navigation) {
+                        HostRoomToolbarButton()
+                    }
                     ToolbarItemGroup(placement: .primaryAction) {
                         // Add Clue Button
                         Button {
@@ -165,6 +177,11 @@ struct ContentView: View {
         // reads it from the environment (NavigationStack destinations, sheets
         // and popovers inherit it).
         .environment(session)
+        .environment(host)
+        // Broadcast is a dark set: ask the window for the dark appearance so the
+        // title, toolbar icons and system controls are light on the dark board
+        // (they were dark-on-navy). nil under Parchment = follow the system.
+        .preferredColorScheme(boardTheme.barColorScheme)
         .onAppear(perform: restoreSession)
         // Keep the session's content references current and let it drop state
         // for deleted clues. Fires on add/delete, not on edits.

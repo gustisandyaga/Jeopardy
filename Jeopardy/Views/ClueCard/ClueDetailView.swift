@@ -28,6 +28,9 @@ struct ClueDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(GameSession.self) private var session
+    @Environment(MultiplayerHostCoordinator.self) private var host
+    @AppStorage(BoardTheme.storageKey) private var boardThemeRaw: String = BoardTheme.parchment.rawValue
+    private var theme: BoardTheme { BoardTheme(rawValue: boardThemeRaw) ?? .parchment }
     @Query(sort: \Category.displayOrder) private var categories: [Category]
 
     /// The answer is showing for THIS clue (match state, so it follows the
@@ -219,6 +222,13 @@ struct ClueDetailView: View {
 
             Spacer()
 
+            // Phone controls (buzzers, locked-in counts, Final stage). Shown
+            // when a room is open or players exist, so a Host who only plays
+            // at the table isn't shown phone UI for nobody.
+            if host.isHosting || !session.players.isEmpty {
+                HostPlayControlsView(clue: clue)
+            }
+
             Button(showAnswer ? "Hide Answer" : "Reveal Answer") {
                 if showAnswer {
                     withMotionPreference(reduceMotion: reduceMotion, .spring(response: 0.35, dampingFraction: 0.8)) {
@@ -232,6 +242,9 @@ struct ClueDetailView: View {
             .controlSize(.large)
         }
         .padding()
+        // Same dark set as the board and player bar under Broadcast; unchanged
+        // (system window colour) under Parchment. Fills under the toolbar too.
+        .background(theme.clueScreenFill.ignoresSafeArea())
         // Moved from a small inline icon-only button next to the category
         // label to a proper toolbar item — matches ContentView's "Add
         // Clue"/"Save Board"/"Reset Board" styling (Label with text + SF

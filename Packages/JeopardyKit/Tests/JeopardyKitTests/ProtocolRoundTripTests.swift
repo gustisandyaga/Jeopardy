@@ -62,6 +62,7 @@ struct ProtocolRoundTripTests {
     static let clientMessages: [ClientMessage] = [
         .join(roomCode: "ABCD", name: "Ann", playerID: nil),
         .join(roomCode: "ABCD", name: "Ann", playerID: ann),
+        .join(roomCode: "ABCD", name: "Ann", playerID: nil, pin: "0427"),
         .buzz(clueID: clueID),
         .submitChoice(clueID: clueID, choiceIndex: 2),
         .submitWager(amount: 1500),
@@ -75,6 +76,7 @@ struct ProtocolRoundTripTests {
     static let serverMessages: [ServerMessage] = [
         .welcome(playerID: ann, snapshot: sampleSnapshot()),
         .rejected(reason: .buzzersClosed, message: "Wait for the Host."),
+        .rejected(reason: .invalidPIN, message: "Wrong PIN."),
         .stateSnapshot(sampleSnapshot()),
         .buzzersOpened(clueID: clueID),
         .buzzLocked(clueID: clueID, playerID: ben),
@@ -85,6 +87,17 @@ struct ProtocolRoundTripTests {
     @Test("Every ClientMessage round-trips", arguments: clientMessages)
     func clientRoundTrip(message: ClientMessage) throws {
         #expect(try roundTrip(message) == message)
+    }
+
+    @Test("join carries the PIN as a plain field, omitted when nil, and an old join still decodes")
+    func joinPIN() throws {
+        let withPIN = try jsonObject(ClientMessage.join(roomCode: "ABCD", name: "Ann", playerID: nil, pin: "0427"))
+        #expect(withPIN["pin"] as? String == "0427")
+        let without = try jsonObject(ClientMessage.join(roomCode: "ABCD", name: "Ann", playerID: nil))
+        #expect(without["pin"] == nil)
+        let old = Data(#"{"type":"join","roomCode":"ABCD","name":"Ann"}"#.utf8)
+        #expect(try JSONDecoder().decode(ClientMessage.self, from: old)
+                == .join(roomCode: "ABCD", name: "Ann", playerID: nil, pin: nil))
     }
 
     @Test("Every ServerMessage round-trips", arguments: serverMessages)

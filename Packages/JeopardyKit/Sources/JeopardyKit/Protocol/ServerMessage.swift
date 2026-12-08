@@ -16,6 +16,8 @@ import Foundation
 /// in its own language and style; `ServerMessage.rejected` also carries text.
 public enum RejectionReason: String, Codable, Equatable, Sendable {
     case wrongRoom
+    /// The room is PIN-protected and the join had no PIN or the wrong one.
+    case invalidPIN
     case notJoined
     case wrongPhase
     case staleClue

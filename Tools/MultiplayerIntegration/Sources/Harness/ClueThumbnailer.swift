@@ -1,0 +1,1 @@
+../../../../Jeopardy/Services/ClueThumbnailer.swift

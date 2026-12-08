@@ -2,7 +2,14 @@
 
 Read this first if you're picking this project back up (human or Claude).
 
-**Latest change (2026-12-07, later):** multiplayer groundwork. New local Swift
+**Latest change (2026-12-08):** Host multiplayer (step 3). The Host can switch on a
+LAN room (Bonjour `_jeopardy-host._tcp`, WebSocket frames, room code + 4-digit PIN);
+`MultiplayerHostCoordinator` routes phone messages into `GameSession` and
+rebroadcasts per-player snapshots automatically; toolbar pill + popover, buzzer /
+multiple-choice / Final Jeopardy host controls on the clue screen. No phone app
+yet. See `Doc/2026-12-08-update.md`.
+
+**Earlier (2026-12-07, later):** multiplayer groundwork. New local Swift
 package `Packages/JeopardyKit` (wire protocol, DTOs, transport protocols,
 `PlayerState`); `GameSession` can project per-player snapshots and process
 player intents. No networking yet. See `Doc/2026-12-07-update.md`, "Later update".
@@ -26,8 +33,9 @@ and clues, players buzz in verbally/off-app, and the Host manually reveals
 answers and adjusts scores.
 
 **Scope boundary:** this repo is the macOS host app plus `Packages/JeopardyKit`,
-the contract the host and a future iOS player app share. The iOS app and the
-transports (Bonjour / WebSocket) are **not started** — see §7 Backlog.
+the contract the host and a future iOS player app share. The Host's LAN
+transport is built (§2); the iOS app and a WebSocket relay are **not started**
+— see §7 Backlog.
 
 Xcode project uses a `PBXFileSystemSynchronizedRootGroup`: any file dropped
 into `Jeopardy/Jeopardy/` is auto-picked-up by Xcode. You never need to
@@ -64,7 +72,8 @@ Jeopardy/
     BoardGridDensity.swift    — accessibility pref for board spacing
     BoardTheme.swift          — accessibility pref for board backdrop
                                  (Parchment / Broadcast) and everything that
-                                 varies with it
+                                 varies with it (incl. the clue-screen fill, the
+                                 Host controls card and the Host pill)
     ClueDraft.swift            — value-type mirror of Clue's editable fields,
                                  used only by the editor (see §3)
   Services/
@@ -75,6 +84,13 @@ Jeopardy/
                                  `makeSnapshot(roomCode:for:)` (per-player view,
                                  secrets stripped), `handleClientMessage`, buzzer
                                  controls, per-player 50:50, Final Jeopardy stages
+    LocalBonjourHostTransport.swift — `HostTransport` over NWListener + WebSocket,
+                                 advertised as `_jeopardy-host._tcp` (TXT: roomCode,
+                                 protocolVersion). Sockets/framing only
+    MultiplayerHostCoordinator.swift — @Observable room: code, PIN, connection ->
+                                 player map; validates join, routes messages to
+                                 `GameSession`, broadcasts a scrubbed snapshot per
+                                 player on every session change
     ClueThumbnailer.swift     — ImageIO downscale to a small JPEG for phones
     SessionSnapshotStore.swift — reads/writes active_session.json (debounced
                                  snapshot of the above)
@@ -92,6 +108,8 @@ Jeopardy/
     BoardGridView.swift       — scrollable grid of categories × clue cards
     CategoryHeader.swift      — category tile: rename + rules popups
     EmptyBoardStateView.swift — entry-point tiles shown when board is empty
+    HostRoomToolbarButton.swift — toolbar pill ("Host: Off" / "PIN 1234 • 3
+                                 Connected") + popover: switch, PIN, players, kick
     PlayerView.swift          — one player chip + BottomPlayerBar
     SoundManager.swift        — plays "reveal_ding.mp3" from the bundle
     ClueCard/
@@ -100,6 +118,8 @@ Jeopardy/
       ClueTileView.swift        — interactive tile: NavigationLink + context
                                  menu + hover "⋯" menu + VoiceOver actions +
                                  delete confirmation
+      HostPlayControlsView.swift — Host controls for phones on the clue screen:
+                                 buzzers, locked-in counts / picks, Final stage
       ClueDetailView.swift      — the detail/edit screen: announcement ->
                                  question/media/multiple-choice -> reveal,
                                  plus the inline-edit swap
@@ -271,6 +291,15 @@ the items below have been exercised in a running app or checked visually:
   dialog's "Save Changes" button is also disabled in that state, (c) no
   other call path can bypass `ClueDraft.isValid(...)`.
 
+- **Hosting inside the App Sandbox.** The network layer was tested unsandboxed
+  (the harness). The entitlements are confirmed on an ad-hoc signed build, but the
+  sandboxed app has not been run: confirm the Local Network prompt appears, the
+  Bonjour service is visible from another device (`dns-sd -B _jeopardy-host._tcp`),
+  and a phone can connect.
+- **Host multiplayer UI was rendered, not clicked** (toolbar pill/popover, buzzer
+  buttons, ⌘B, Final button, confirmation on Stop). `ImageRenderer` draws buttons
+  as placeholders, so the buttons themselves were never seen.
+
 ## 6. Known limitations
 
 - Column order is `displayOrder` with no reorder UI yet; new categories append.
@@ -295,21 +324,15 @@ the items below have been exercised in a running app or checked visually:
 
 ## 7. Backlog (iOS companion — not started)
 
-Done (2026-12-07): the shared protocol package and the host-side game logic
-(see §2, §3). Still to do: a transport coordinator (maps connections to players,
-validates `join.roomCode`, sends replies + broadcasts + per-player snapshots after
-every message), Bonjour and WebSocket transports, host UI for the buzzer / Final
-stage / game end (nothing calls `openBuzzers`, `markBuzzedAnswerWrong`,
-`beginFinalJeopardyAnswering` or `endGame` yet), the iOS app, and the app
-sandbox's network entitlements (currently off).
+Done (2026-12-07/08): the shared protocol package, the host-side game logic, the
+Bonjour/WebSocket host transport, the coordinator, the sandbox network
+entitlements, and Host UI for the buzzer, multiple choice and the Final stage
+(see §2, §3). Still to do: the iOS app; a WebSocket relay transport for online
+play; a `gameEnded` Host control (nothing calls `endGame` yet); a per-seat
+reconnect token (a seat is reclaimed by `playerID`, which every player can see,
+so anyone with the PIN can take another player's seat); a global PIN-guess
+limiter (the limit is per connection, so a client can reconnect for 5 more tries).
 
-- iPhone/iPad companion app connecting to the Mac host (likely Multipeer
-  Connectivity or a local network protocol), acting as a player device.
-- Digital buzzer, replacing third-party buzzer sites/apps.
-- Player auto-registration from the companion app, instead of the Host
-  manually adding/removing players.
 - Player team-ups (grouping multiple companion devices into one score).
-- Text-based answer submission from companion devices.
-
-No code sends or receives anything yet: the host app has no networking and its
-sandbox entitlements for incoming/outgoing connections are off.
+- Text-based answer submission from companion devices (Final Jeopardy supports it
+  on the wire already).

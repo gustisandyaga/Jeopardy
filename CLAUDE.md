@@ -25,6 +25,12 @@ xcodebuild -project Jeopardy.xcodeproj -scheme Jeopardy \
   `Jeopardy/` are picked up automatically. Never hand-edit `project.pbxproj`
   to add a file. (One exception was made, on request, to link the local package
   `Packages/JeopardyKit`: a package reference + product dependency, 20 lines.)
+- Multiplayer integration test: `Tools/MultiplayerIntegration/run.sh` (real
+  transport + coordinator + `GameSession` over localhost WebSockets; exit 0 =
+  all checks pass). The app has no test target, so it symlinks the app's source
+  files; a NEW app file those depend on must be symlinked in too. Run it after
+  touching `LocalBonjourHostTransport`, `MultiplayerHostCoordinator` or
+  `GameSession+Multiplayer`.
 - macOS only. `NSColor`/`NSOpenPanel` are used unguarded on purpose.
 - Don't commit unless asked. `project.pbxproj` often shows Xcode-upgrade noise
   (`LastUpgradeCheck`, `DEAD_CODE_STRIPPING`); leave it out of unrelated work.
@@ -77,8 +83,13 @@ Rules:
 3. **Text on a gradient: measure the worst stop**, not the average.
 4. Never use `jeopardyAccent` (Saffron) as text on parchment (1.7:1) or as a
    large fill. It is for point values on navy only.
-5. `jeopardyBackground` is scoped to the board grid only; the rest of the app
-   follows system light/dark mode. Anything outside the grid must work in both.
+5. `jeopardyBackground` (Parchment) is scoped to the board grid only; the rest of
+   the app follows system light/dark mode. Anything outside the grid must work in
+   both. Exception, by `BoardTheme`: under **Broadcast** the whole window is dark
+   (`ContentView` sets `.preferredColorScheme(theme.barColorScheme)`) and the clue
+   screen fills with `clueScreenFill`, so toolbar text, system controls and adaptive
+   tokens all resolve for dark. New screens under Broadcast get this from the window;
+   give them `theme.clueScreenFill` as a background if they fill the content area.
 6. When you change a color, **re-run the contrast math** and put the numbers in
    your reply. A small script (WCAG relative luminance + APCA 0.0.98G) is enough;
    write it in the scratchpad, not the repo.
@@ -104,6 +115,10 @@ All of these live in `Theme/JeopardyColors.swift`. Use them instead of raw syste
 | Broadcast bar secondary text, `#A9BBD3` on bar / on player card | `jeopardyBroadcastSecondaryText` | 9.0 / 7.6 | 63 / 61 |
 | Broadcast player card, white on `#14283F` | `jeopardyBroadcastPlayerCard` | 15.0 | 105 |
 | Broadcast card outline `#3B6EA5` vs bar (1.4.11) | `jeopardyBroadcastEdge` | 3.3 | n/a |
+| Host controls card (white / `#A9BBD3` on `jeopardyBroadcastPlayerCard`) | `controlPanelFill/Edge` | 15.0 / 7.6 | 105 / 61 |
+| Host controls card outline `#3B6EA5` vs Broadcast backdrop (1.4.11) | `controlPanelEdge` | 3.7 | n/a |
+| Host pill, Broadcast: white on `#14283F`; edge `#5FD97A` / `#A9BBD3` vs `#000C1D`–`#2B2B2B` | `hostPillFill/Edge` | 15.0; 7.9–10.9 / 7.2–10.0 | 105; 66–69 / 61–65 |
+| Host pill, Parchment: primary on tinted fill; edge vs toolbar | `hostPillFill/Edge` | 10.2 / 7.2 (text), edge 5.8 / 7.9 (light / dark) | 76 |
 | Parchment bar, system label colors (approx. `#ECECEC` / `#2B2B2B`) | system | primary 12.8 / 10.6, secondary 4.6 / 5.4 | primary 91 / 83, secondary 66 / 47 |
 
 Known remaining below-target: secondary (caption) text on the bars is Lc 61–66
@@ -263,6 +278,21 @@ creating a second file. Don't duplicate rules from this file; link to them.
   refuses the batch delete while clues reference a category. Use
   `BoardStorage.deleteWholeBoard`.
 - Gimmicks UI (`GimmickBar`) is intentionally hidden in `PlayerView`; leave it.
+- **Hosting.** `LocalBonjourHostTransport` (sockets, framing, `WireCodec`; one
+  instance = one hosting run) and `MultiplayerHostCoordinator` (room code, PIN,
+  connection -> player map; `@Environment(MultiplayerHostCoordinator.self)`,
+  injected next to `GameSession` in `ContentView`). The coordinator checks
+  `join.roomCode` and `join.pin` (`.wrongRoom` / `.invalidPIN`, connection dropped
+  after 5 failures); the session never sees either. Do NOT call
+  `broadcastSnapshots()` from views: it re-subscribes itself via
+  `withObservationTracking`, so any change a snapshot reads is broadcast
+  automatically. A new piece of state a phone must see only has to be read by
+  `makeSnapshot`. Disconnect keeps the seat (`isConnected = false`); the Host's
+  "Kick" is a disconnect, and a new PIN is what keeps someone out.
+- The sandbox network entitlements are build settings
+  (`ENABLE_INCOMING/OUTGOING_NETWORK_CONNECTIONS = YES`), not an entitlements
+  file; `NSLocalNetworkUsageDescription` is `INFOPLIST_KEY_…`. `NSBonjourServices`
+  is only needed by the phone app that browses, not by this advertiser.
 - Several file headers are duplicated (an auto-generated "Created by" block
   followed by a hand-written one) and some comments reference renamed files
   (`ClueFormView`, `ClueCard.swift`). Fix opportunistically, don't do a sweep.

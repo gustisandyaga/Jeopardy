@@ -209,6 +209,16 @@ extension GameSession {
         buzzQueue.removeAll()
     }
 
+    /// Host "start the buzz over" for the current clue: nobody has the floor,
+    /// the line and every lock-out are cleared, and buzzers close until the
+    /// Host opens them again. Multiple-choice picks are not touched.
+    func resetBuzzers() {
+        buzzersOpen = false
+        buzzedPlayerID = nil
+        buzzQueue.removeAll()
+        lockedOutPlayerIDs.removeAll()
+    }
+
     /// Disqualifies a player from this clue (also the way to undo nothing: see `unlockPlayer`).
     func lockOutPlayer(_ id: UUID) {
         lockedOutPlayerIDs.insert(id)
@@ -295,7 +305,7 @@ extension GameSession {
     ///   The caller also validates `join.roomCode` before calling (the session
     ///   doesn't know the room code).
     func handleClientMessage(_ message: ClientMessage, from playerID: UUID) -> [ServerMessage] {
-        if case .join(let roomCode, let name, let requestedID) = message {
+        if case .join(let roomCode, let name, let requestedID, _) = message {
             return [join(roomCode: roomCode, name: name, requestedID: requestedID, provisionalID: playerID)]
         }
         guard player(playerID) != nil else {

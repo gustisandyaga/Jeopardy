@@ -15,8 +15,10 @@ import Foundation
 
 public enum ClientMessage: Codable, Equatable, Sendable {
     /// First message on a connection. Pass `playerID` to reclaim a seat after
-    /// a dropped connection; nil to take a new one.
-    case join(roomCode: String, name: String, playerID: UUID?)
+    /// a dropped connection; nil to take a new one. `pin` is the Host's room
+    /// PIN, required by a PIN-protected room (the LAN transport); omitted on
+    /// the wire when nil, so older senders still decode.
+    case join(roomCode: String, name: String, playerID: UUID?, pin: String? = nil)
     /// `clueID` guards against a buzz that was in flight when the clue changed.
     case buzz(clueID: UUID)
     case submitChoice(clueID: UUID, choiceIndex: Int)
@@ -30,7 +32,7 @@ public enum ClientMessage: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case type
-        case roomCode, name, playerID, clueID, choiceIndex, amount
+        case roomCode, name, playerID, pin, clueID, choiceIndex, amount
         case selectedChoiceIndex, textAnswer, gimmick, nonce
     }
 
@@ -45,7 +47,8 @@ public enum ClientMessage: Codable, Equatable, Sendable {
             self = .join(
                 roomCode: try c.decode(String.self, forKey: .roomCode),
                 name: try c.decode(String.self, forKey: .name),
-                playerID: try c.decodeIfPresent(UUID.self, forKey: .playerID))
+                playerID: try c.decodeIfPresent(UUID.self, forKey: .playerID),
+                pin: try c.decodeIfPresent(String.self, forKey: .pin))
         case .buzz:
             self = .buzz(clueID: try c.decode(UUID.self, forKey: .clueID))
         case .submitChoice:
@@ -70,11 +73,12 @@ public enum ClientMessage: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .join(let roomCode, let name, let playerID):
+        case .join(let roomCode, let name, let playerID, let pin):
             try c.encode(Kind.join, forKey: .type)
             try c.encode(roomCode, forKey: .roomCode)
             try c.encode(name, forKey: .name)
             try c.encodeIfPresent(playerID, forKey: .playerID)
+            try c.encodeIfPresent(pin, forKey: .pin)
         case .buzz(let clueID):
             try c.encode(Kind.buzz, forKey: .type)
             try c.encode(clueID, forKey: .clueID)

@@ -13,6 +13,7 @@ import SwiftData
 struct FinalJeopardySectionView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(GameSession.self) private var session
+    @Environment(MultiplayerHostCoordinator.self) private var host
     @Query(filter: #Predicate<Clue> { clue in clue.isFinalJeopardy == true })
     private var finalJeopardyClues: [Clue]
 
@@ -64,6 +65,16 @@ struct FinalJeopardySectionView: View {
                 }
             }
             .padding(.horizontal)
+
+            // The stage control ("Open Final Clue & Answering") lives on the
+            // clue screen: this footer is hidden once the Final clue is open.
+            if host.isHosting {
+                Text("Hosting · PIN \(host.roomPIN) · \(host.connectedPlayerIDs.count) connected")
+                    .font(.caption)
+                    .foregroundColor(theme.barSecondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+            }
 
             if let finalClue {
                 NavigationLink(destination: ClueDetailView(clue: finalClue)) {

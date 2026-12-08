@@ -157,6 +157,55 @@ enum BoardTheme: String, CaseIterable, Identifiable {
         }
     }
 
+    // MARK: Clue screen, Host controls and the Host pill
+    //
+    // The clue screen is where the Host spends the game, so under Broadcast it
+    // is the same dark set as the board and the bars (it used to be a bright
+    // system window between a dark board and a dark player bar). Parchment is
+    // unchanged: it follows the system window colour. ContentView also asks
+    // the window for `barColorScheme`, so the toolbar title/icons and every
+    // system control turn light-on-dark with it.
+
+    var clueScreenFill: Color {
+        switch self {
+        case .parchment: return Color(nsColor: .windowBackgroundColor)
+        case .broadcast: return .jeopardyBroadcastBackdrop
+        }
+    }
+
+    /// The card the Host's phone controls sit in (Gestalt common region).
+    var controlPanelFill: Color {
+        switch self {
+        case .parchment: return Color.primary.opacity(0.04)
+        case .broadcast: return .jeopardyBroadcastPlayerCard
+        }
+    }
+
+    /// nil in Parchment: the tint separates the card. Broadcast needs the
+    /// outline (3:1 boundary rule) because the card is only 1.1:1 off the backdrop.
+    var controlPanelEdge: Color? {
+        switch self {
+        case .parchment: return nil
+        case .broadcast: return .jeopardyBroadcastEdge
+        }
+    }
+
+    /// Toolbar "Host" pill. Opaque in Broadcast (a translucent tint over a
+    /// translucent toolbar has no fixed backdrop to measure against).
+    func hostPillFill(hosting: Bool) -> Color {
+        switch self {
+        case .parchment: return hosting ? Color.jeopardyCorrect.opacity(0.18) : Color.primary.opacity(0.07)
+        case .broadcast: return .jeopardyBroadcastPlayerCard
+        }
+    }
+
+    func hostPillEdge(hosting: Bool) -> Color {
+        switch self {
+        case .parchment: return hosting ? .jeopardyCorrect : .secondary
+        case .broadcast: return hosting ? .jeopardyCorrect : .jeopardyBroadcastSecondaryText
+        }
+    }
+
     // MARK: Completed category header
 
     var completedFill: LinearGradient {
